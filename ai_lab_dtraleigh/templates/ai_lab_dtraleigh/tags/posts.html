@@ -1,0 +1,177 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Tag Enrichment{% endblock %}
+
+{% block extra_css %}
+<style>
+    .tag-chip { font-weight: 400; }
+    .posts-table td { vertical-align: top; }
+    .posts-table .col-date { white-space: nowrap; }
+    .posts-table .col-tags { min-width: 14rem; }
+</style>
+{% endblock %}
+
+{% block dtr_content %}
+{% if no_site %}
+    <div class="alert alert-warning">No sites are set up yet. Run <code>python manage.py migrate ai_lab_dtraleigh --database=ai_lab</code>.</div>
+{% else %}
+
+<div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+    <div>
+        <h1 class="h3 mb-0">Tag Enrichment</h1>
+        <div class="small text-body-secondary">
+            {{ total_posts }} posts in casa &middot; {{ untagged_published }} published posts have no tags
+        </div>
+    </div>
+    <form method="post" action="{% url 'ai_lab_dtraleigh:sync' %}" class="ms-auto d-flex align-items-center gap-2">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <span class="small text-body-secondary">
+            {% if site.last_synced_at %}Synced {{ site.last_synced_at|timesince }} ago{% else %}Never synced{% endif %}
+        </span>
+        <button type="submit" class="btn btn-sm btn-outline-primary"
+                title="Read new and changed posts from {{ site.name }}. Writes nothing to WordPress.">
+            <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Sync now
+        </button>
+    </form>
+</div>
+
+{% if not total_posts %}
+    <div class="alert alert-secondary">
+        Nothing from {{ site.name }} is in casa yet. The first sync reads every post and takes about a minute,
+        so it's best run from the server: <code>python manage.py dtr_sync --site {{ site.key }}</code>.
+        The Sync now button also works.
+    </div>
+{% else %}
+
+<form method="get" class="row g-2 align-items-end mb-3">
+    <div class="col-12 col-md-3">
+        <label class="form-label small mb-0" for="f-q">Title contains</label>
+        <input class="form-control form-control-sm" type="search" id="f-q" name="q" value="{{ filters.q }}">
+    </div>
+    <div class="col-6 col-md-2">
+        <label class="form-label small mb-0" for="f-status">Status</label>
+        <select class="form-select form-select-sm" id="f-status" name="status">
+            <option value="">All statuses</option>
+            {% for value, label, n in statuses %}
+                <option value="{{ value }}" {% if value == filters.status %}selected{% endif %}>{{ label }} ({{ n }})</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-6 col-md-2">
+        <label class="form-label small mb-0" for="f-category">Category</label>
+        <select class="form-select form-select-sm" id="f-category" name="category">
+            <option value="">All categories</option>
+            {% for c in categories %}
+                <option value="{{ c.wp_id }}" {% if c.wp_id == filters.category %}selected{% endif %}>{{ c.name }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-6 col-md-1">
+        <label class="form-label small mb-0" for="f-year">Year</label>
+        <select class="form-select form-select-sm" id="f-year" name="year">
+            <option value="">All</option>
+            {% for y in years %}
+                <option value="{{ y }}" {% if y == filters.year %}selected{% endif %}>{{ y }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-6 col-md-2">
+        <label class="form-label small mb-0" for="f-tag">Has tag</label>
+        <input class="form-control form-control-sm" id="f-tag" name="tag" list="dtr-tag-names"
+               value="{% if tag %}{{ tag.name }}{% else %}{{ filters.tag }}{% endif %}" autocomplete="off">
+        <datalist id="dtr-tag-names">
+            {% for name in all_tags %}<option value="{{ name }}">{% endfor %}
+        </datalist>
+    </div>
+    <div class="col-auto">
+        <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" id="f-untagged" name="untagged" value="1" {% if filters.untagged %}checked{% endif %}>
+            <label class="form-check-label small" for="f-untagged">Untagged only</label>
+        </div>
+    </div>
+    <div class="col-auto">
+        <button type="submit" class="btn btn-sm btn-primary">Filter</button>
+        {% if filtered %}<a class="btn btn-sm btn-link" href="{% url 'ai_lab_dtraleigh:posts' %}">Clear</a>{% endif %}
+    </div>
+</form>
+
+{% if filters.tag and not tag %}
+    <div class="alert alert-warning py-2">{{ site.name }} has no tag named "{{ filters.tag }}".</div>
+{% endif %}
+
+<div class="small text-body-secondary mb-2">
+    {% if page.paginator.count %}
+        Showing {{ page.start_index }}&ndash;{{ page.end_index }} of {{ page.paginator.count }} posts{% if filtered %} matching the filters{% endif %}
+    {% else %}
+        No posts match.
+    {% endif %}
+</div>
+
+{% if page.paginator.count %}
+<div class="table-responsive">
+    <table class="table table-sm table-hover posts-table">
+        <thead>
+            <tr>
+                <th scope="col">Date</th>
+                <th scope="col">Title</th>
+                <th scope="col">Categories</th>
+                <th scope="col">Tags</th>
+                <th scope="col">Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for post in page %}
+                <tr>
+                    <td class="col-date small">{% if post.date_gmt %}{{ post.date_gmt|date:"Y-m-d" }}{% else %}&mdash;{% endif %}</td>
+                    <td>
+                        <a href="{{ post.link }}" target="_blank" rel="noopener">{{ post.title|default:"(no title)" }}</a>
+                        <a href="{{ post.edit_url }}" target="_blank" rel="noopener" class="ms-1 text-body-secondary"
+                           title="Edit in WordPress" aria-label="Edit post {{ post.wp_id }} in WordPress">
+                            <i class="bi bi-pencil-square" aria-hidden="true"></i>
+                        </a>
+                    </td>
+                    <td class="small">
+                        {% for c in post.categories.all %}{{ c.name }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                    </td>
+                    <td class="col-tags">
+                        {% for t in post.tags.all %}
+                            <a class="badge rounded-pill text-bg-light border text-decoration-none tag-chip"
+                               href="?tag={{ t.slug|urlencode }}" title="{{ t.count }} published posts">{{ t.name }}</a>
+                        {% empty %}
+                            <span class="small text-body-secondary">none</span>
+                        {% endfor %}
+                    </td>
+                    <td class="small">
+                        {% if post.status == 'publish' %}
+                            {{ post.get_status_display }}
+                        {% else %}
+                            <span class="badge {% if post.status == 'private' %}text-bg-dark{% else %}text-bg-warning{% endif %}">{{ post.get_status_display }}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+{% if page.paginator.num_pages > 1 %}
+<nav aria-label="Pages">
+    <ul class="pagination pagination-sm flex-wrap">
+        {% if page.has_previous %}
+            <li class="page-item"><a class="page-link" href="{% querystring page=1 %}">First</a></li>
+            <li class="page-item"><a class="page-link" href="{% querystring page=page.previous_page_number %}">Previous</a></li>
+        {% endif %}
+        <li class="page-item disabled"><span class="page-link">Page {{ page.number }} of {{ page.paginator.num_pages }}</span></li>
+        {% if page.has_next %}
+            <li class="page-item"><a class="page-link" href="{% querystring page=page.next_page_number %}">Next</a></li>
+            <li class="page-item"><a class="page-link" href="{% querystring page=page.paginator.num_pages %}">Last</a></li>
+        {% endif %}
+    </ul>
+</nav>
+{% endif %}
+{% endif %}
+
+{% endif %}
+{% endif %}
+{% endblock %}

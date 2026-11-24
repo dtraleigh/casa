@@ -9,3 +9,5 @@ casa/__pycache__/*
 /ystemctl daemon-reload
 docs/
 .claude
+# dtr_snapshot output: copies of every dtraleigh.com post's tags.
+dtraleigh_snapshots/

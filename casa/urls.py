@@ -6,4 +6,5 @@ urlpatterns = [
     path('', include('core.urls')),
     path('wemo/', include('wemo.urls', namespace='wemo')),
     path('mycroft/', include('ai_lab_chatbot.urls', namespace='ai_lab_chatbot')),
+    path('dtraleigh/', include('ai_lab_dtraleigh.urls', namespace='ai_lab_dtraleigh')),
 ]

@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+
+{% block title %}{% block dtr_title %}DTRaleigh AI Tools{% endblock %} - Casa{% endblock %}
+
+{% block content %}
+<div class="border-bottom bg-body-tertiary">
+    <div class="container-fluid px-md-4 py-2 d-flex flex-wrap align-items-center gap-2">
+        <a class="fw-semibold text-body text-decoration-none me-1" href="{% url 'ai_lab_dtraleigh:index' %}">DTRaleigh AI Tools</a>
+        {% if site %}
+            {% if site.is_live %}
+                <span class="badge text-bg-danger" title="Working on the live site">LIVE</span>
+            {% else %}
+                <span class="badge text-bg-info" title="Working on the dev site">DEV</span>
+            {% endif %}
+            <span class="small text-body-secondary">{{ site.base_url }}</span>
+        {% endif %}
+        {% if writes_enabled %}
+            <span class="badge text-bg-warning" title="DTR_WP_WRITES_ENABLED is True">WRITES ON</span>
+        {% else %}
+            <span class="badge text-bg-success" title="DTR_WP_WRITES_ENABLED is False: nothing can be written to WordPress">DRY RUN</span>
+        {% endif %}
+
+        {% if sites|length > 1 %}
+            <form method="post" action="{% url 'ai_lab_dtraleigh:switch_site' %}" class="ms-auto d-flex align-items-center gap-2">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <label class="small text-body-secondary" for="dtr-site">Site</label>
+                <select class="form-select form-select-sm w-auto" id="dtr-site" name="site" onchange="this.form.submit()">
+                    {% for s in sites %}
+                        <option value="{{ s.key }}" {% if s.key == site.key %}selected{% endif %}>{{ s.name }}</option>
+                    {% endfor %}
+                </select>
+                <noscript><button type="submit" class="btn btn-sm btn-outline-secondary">Switch</button></noscript>
+            </form>
+        {% endif %}
+    </div>
+</div>
+
+<div class="container-fluid py-4 px-md-4">
+    {% for message in messages %}
+        <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show" role="alert">
+            {{ message }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    {% endfor %}
+
+    {% block dtr_content %}{% endblock %}
+</div>
+{% endblock %}

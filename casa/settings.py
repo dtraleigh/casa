@@ -22,6 +22,7 @@ INSTALLED_APPS = [
     'wemo',
     'ai_lab_core',
     'ai_lab_chatbot',
+    'ai_lab_dtraleigh',
 ]
 
 MIDDLEWARE = [
@@ -140,6 +141,15 @@ MYCROFT_TOOL_MAX_ROUNDS = env.int("MYCROFT_TOOL_MAX_ROUNDS", default=3)
 # Per-request timeout (seconds) for the Open-Meteo weather API.
 MYCROFT_WEATHER_TIMEOUT = env.float("MYCROFT_WEATHER_TIMEOUT", default=10)
 
+# DTRaleigh AI Tools (ai_lab_dtraleigh). WordPress credentials are read from .env
+# at runtime using each Site's prefix (DTR_LIVE_WP_USER, DTR_LIVE_WP_APP_PASSWORD,
+# DTR_DEV_...). They are never stored in the database or in this file.
+# Kill switch: while this is False, nothing is written to WordPress, whatever a
+# page or command asks for. It stays False until the tool is done.
+DTR_WP_WRITES_ENABLED = env.bool("DTR_WP_WRITES_ENABLED", default=False)
+# Per-request timeout (seconds) for the WordPress REST API.
+DTR_WP_TIMEOUT = env.float("DTR_WP_TIMEOUT", default=20)
+
 LOGIN_REDIRECT_URL = '/'
 LOGOUT_REDIRECT_URL = '/login/'
 LOGIN_URL = 'login'
@@ -169,6 +179,14 @@ LOGGING = {
             'level': 'INFO',
             'class': 'logging.handlers.RotatingFileHandler',
             'filename': '/var/log/django/away_mode.log',
+            'formatter': 'verbose',
+            'maxBytes': 10 * 1024 * 1024,  # 10MB
+            'backupCount': 3,
+        },
+        'dtraleigh_file': {
+            'level': 'INFO',
+            'class': 'logging.handlers.RotatingFileHandler',
+            'filename': '/var/log/django/dtraleigh.log',
             'formatter': 'verbose',
             'maxBytes': 10 * 1024 * 1024,  # 10MB
             'backupCount': 3,
@@ -207,6 +225,12 @@ LOGGING = {
         # Mycroft internals: tool routing decisions, tool and memory failures.
         'ai_lab_chatbot.mycroft': {
             'handlers': ['file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        # DTRaleigh AI Tools: syncs, and every WordPress write, sent or dry run.
+        'ai_lab_dtraleigh': {
+            'handlers': ['dtraleigh_file'],
             'level': 'INFO',
             'propagate': False,
         },

@@ -1,0 +1,159 @@
+import logging
+from functools import wraps
+
+import requests
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
+from django.db.models import Count, Prefetch
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import require_POST
+
+from ai_lab_dtraleigh.models import MissingCredentials, Site, WPCategory, WPPost, WPTag
+from ai_lab_dtraleigh.tools import TOOLS
+from ai_lab_dtraleigh.wordpress.client import WordPressError
+from ai_lab_dtraleigh.wordpress.sync import sync_site
+
+logger = logging.getLogger(__name__)
+
+SESSION_SITE_KEY = 'dtraleigh_site'
+POSTS_PER_PAGE = 50
+
+
+def staff_required(view):
+    """Signed in and staff. casa is reachable from the internet, so every page needs both."""
+    @wraps(view)
+    @login_required
+    def wrapper(request, *args, **kwargs):
+        if not request.user.is_staff:
+            raise PermissionDenied
+        return view(request, *args, **kwargs)
+    return wrapper
+
+
+def current_site(request):
+    """(the site chosen in this session, all sites). Dev until another is chosen."""
+    sites = list(Site.objects.all())
+    chosen = request.session.get(SESSION_SITE_KEY)
+    site = next((s for s in sites if s.key == chosen), None)
+    site = site or next((s for s in sites if s.key == Site.DEV), None) or (sites[0] if sites else None)
+    return site, sites
+
+
+def _render(request, template, context=None):
+    site, sites = current_site(request)
+    return render(request, template, {
+        'site': site,
+        'sites': sites,
+        'writes_enabled': settings.DTR_WP_WRITES_ENABLED,
+        **(context or {}),
+    })
+
+
+def _safe_next(request, default):
+    target = request.POST.get('next') or ''
+    if url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()},
+                                       require_https=request.is_secure()):
+        return target
+    return default
+
+
+@staff_required
+def index_view(request):
+    tools = [{'tool': tool, 'url': reverse(tool.url_name)} for tool in TOOLS]
+    return _render(request, 'ai_lab_dtraleigh/index.html', {'tools': tools})
+
+
+@staff_required
+@require_POST
+def switch_site_view(request):
+    key = request.POST.get('site', '')
+    if Site.objects.filter(key=key).exists():
+        request.session[SESSION_SITE_KEY] = key
+    return redirect(_safe_next(request, reverse('ai_lab_dtraleigh:index')))
+
+
+def _int_param(request, name):
+    try:
+        return int(request.GET.get(name, ''))
+    except ValueError:
+        return None
+
+
+@staff_required
+def posts_view(request):
+    site, _ = current_site(request)
+    if site is None:
+        return _render(request, 'ai_lab_dtraleigh/tags/posts.html', {'no_site': True})
+
+    site_posts = WPPost.objects.filter(site=site)
+    posts = site_posts
+    filters = {
+        'status': request.GET.get('status', ''),
+        'category': _int_param(request, 'category'),
+        'year': _int_param(request, 'year'),
+        'tag': request.GET.get('tag', '').strip(),
+        'untagged': request.GET.get('untagged') == '1',
+        'q': request.GET.get('q', '').strip(),
+    }
+    if filters['status'] in dict(WPPost.STATUS_CHOICES):
+        posts = posts.filter(status=filters['status'])
+    else:
+        filters['status'] = ''
+    if filters['category'] is not None:
+        posts = posts.filter(categories__wp_id=filters['category'])
+    if filters['year'] is not None:
+        posts = posts.filter(date_gmt__year=filters['year'])
+    tag = None
+    if filters['tag']:
+        site_tags = WPTag.objects.filter(site=site)
+        tag = site_tags.filter(slug=filters['tag']).first() or site_tags.filter(name__iexact=filters['tag']).first()
+        posts = posts.filter(tags=tag) if tag else posts.none()
+    if filters['untagged']:
+        posts = posts.filter(tags__isnull=True)
+    if filters['q']:
+        posts = posts.filter(title__icontains=filters['q'])
+
+    posts = posts.select_related('site').prefetch_related(
+        Prefetch('tags', queryset=WPTag.objects.order_by('name')),
+        Prefetch('categories', queryset=WPCategory.objects.order_by('name')),
+    )
+    page = Paginator(posts, POSTS_PER_PAGE).get_page(request.GET.get('page'))
+
+    status_counts = dict(site_posts.values_list('status').annotate(n=Count('id')).order_by())
+    return _render(request, 'ai_lab_dtraleigh/tags/posts.html', {
+        'page': page,
+        'filters': filters,
+        'tag': tag,
+        'filtered': any(filters.values()),
+        'total_posts': site_posts.count(),
+        'untagged_published': site_posts.filter(status='publish', tags__isnull=True).count(),
+        'statuses': [(value, label, status_counts.get(value, 0)) for value, label in WPPost.STATUS_CHOICES],
+        'categories': WPCategory.objects.filter(site=site).order_by('name'),
+        'years': [d.year for d in site_posts.datetimes('date_gmt', 'year', order='DESC')],
+        'all_tags': WPTag.objects.filter(site=site).order_by('name').values_list('name', flat=True),
+    })
+
+
+@staff_required
+@require_POST
+def sync_view(request):
+    site, _ = current_site(request)
+    back = _safe_next(request, reverse('ai_lab_dtraleigh:posts'))
+    if site is None:
+        messages.error(request, 'No sites are set up. Run migrate.')
+        return redirect(back)
+    try:
+        stats = sync_site(site)
+    except MissingCredentials as exc:
+        messages.error(request, str(exc))
+    except (WordPressError, requests.RequestException) as exc:
+        logger.warning('%s: sync failed: %s', site.key, exc)
+        messages.error(request, f'Sync of {site.name} failed: {exc}')
+    else:
+        messages.success(request, f'{site.name}: {stats.summary()}')
+    return redirect(back)

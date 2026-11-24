@@ -1,6 +1,14 @@
 # DTRaleigh AI Tools — Planning Doc
 
-**Status:** Revision 5 (2026-11-23). Phase 0 is done on dev and live: the plugin, the `casa-tagger` account and the application passwords are set up, and the 33 read-only checks pass on both sites. The write round trip (0.8, `--write-test`) waits for Phase 1.
+**Status:** Revision 6 (2026-11-24).
+- **Phase 0 is done** on dev and live: the plugin, the `casa-tagger` account and the application passwords are set up.
+- **Phase 1 is done**, deployed to emo-server on 2026-11-24:
+  - `dtr_wp_check` passes on dev and live;
+  - full syncs complete on both, and every count matches WordPress's, including live's 249 untagged published posts;
+  - the 59 tests pass on Postgres;
+  - the site switcher works, and `dtraleigh.log` appears on the Logs page.
+- **The write round trip** (`dtr_wp_check --write-test`) is built but has not been run. It waits for your OK.
+- **Phase 2** waits until you say go.
 - Revision 2 added your first answers: duplicates are merged before enrichment, districts follow the Downtown Raleigh Alliance (DRA), WordPress gets a custom role plugin, modified dates may change, suggestions may run overnight, and dtraleigh.com is the only site.
 - Revision 3: district tags are named "… District", a post can have several districts, redirects are dropped, and the role of categories is under discussion.
 - Revision 4: all questions are answered.
@@ -18,8 +26,8 @@
 
 | Phase | What | Writes to WordPress? | Status |
 |---|---|---|---|
-| 0 | WordPress setup: custom role plugin, account, application password, verification | — | Done on dev and live (write test waits for Phase 1) |
-| 1 | DTRaleigh AI Tools section, WordPress connection, read-only sync and posts table | No | Ready; on hold until you say go |
+| 0 | WordPress setup: custom role plugin, account, application password, verification | — | Done on dev and live (the write test is built and waits for your OK) |
+| 1 | DTRaleigh AI Tools section, WordPress connection, read-only sync and posts table | No | Done (deployed 2026-11-24) |
 | 2 | Tag cleanup: merge duplicates, fix names, carry out the categories decision. Also builds the safe write path (dry-run, change log, undo). | Yes | Not started |
 | 3 | Rules (including districts) and the suggestion engine | No | Not started |
 | 4 | Review workflow: table, groups, new-tag inbox, keyboard | No | Not started |
@@ -164,7 +172,8 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 |---|---|
 | `Site` | key (`live` or `dev`), display name, base URL, the environment-variable prefix for its credentials, last sync time |
 | `WPTag` | site, WordPress tag ID, name, slug, description, post count |
-| `WPPost` | site, WordPress post ID, title, status, published and modified dates, link, category IDs, tag IDs, plain text, content hash, enrichment status |
+| `WPCategory` | the same fields for categories, plus the parent category. Added in Phase 1, so the posts table can show category names and filter by them. |
+| `WPPost` | site, WordPress post ID, title, status, published and modified dates, link, categories and tags (as links to `WPCategory` and `WPTag`), raw content, plain text, content hash, enrichment status. The raw content is kept so the plain text can be rebuilt without another sync, for example when Phase 3 adds alt text. Enrichment status arrives with suggestions in Phase 3. |
 | `TagMerge` | site, the tag to keep, the tags to fold into it, its final name, how the group was found (exact match, typo, model hint, manual), status (proposed, approved, dismissed, applied) |
 | `TagRule` | rule type (implies, alias, never, guidance), source tag or phrase, target tag, text, active flag, notes |
 | `TagGroup`, `TagGroupMember` | a group such as "Districts", with its description and a maximum per post; each member tag has its own description |
@@ -177,6 +186,7 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 | Method | URL | Purpose |
 |---|---|---|
 | GET | `/dtraleigh/` | DTRaleigh AI Tools landing page |
+| POST | `/dtraleigh/site/` | Switch between live and dev (remembered for the session) |
 | GET | `/dtraleigh/tags/` | Posts table: filter, review, approve |
 | GET/POST | `/dtraleigh/tags/cleanup/` | Duplicate groups, merges and renames |
 | GET | `/dtraleigh/tags/groups/` | Group review |
@@ -324,19 +334,24 @@ Make one password on dev and a separate one on live.
 
 ### 0.8 Verify
 
-Phase 1 adds `python manage.py dtr_wp_check --site dev`. It never prints the password, and it:
+Run `python manage.py dtr_wp_check --site dev`, then `--site live`. It never prints the password. It reads the expected plugin version and permissions from the plugin file in the repo, so it stays correct when the plugin changes. It:
 
 - confirms the connection uses HTTPS with a valid certificate;
 - signs in through `GET /wp/v2/users/me?context=edit` and prints the username and role;
-- reads `/casa-tagger/v1/status`, and fails if the plugin is missing or the role's permissions differ from 0.2;
-- confirms the allowlist is active by sending a request it must refuse (an empty update to the account's own profile), and expects `casa_tagger_forbidden`;
-- reads one draft, if there is one, with `context=edit`;
-- with `--write-test` (dev only), runs a round trip:
+- reads `/casa-tagger/v1/status`. It fails if the plugin is missing, if the site's copy is older than the repo's, or if the role's permissions differ from 0.2;
+- reads published posts, drafts and private posts with `context=edit`, plus the tag and category lists;
+- confirms the allowlist works by sending 13 requests it must refuse (expecting `casa_tagger_forbidden`) and 6 it must let through.
+  - Every one aims at an ID that doesn't exist, so even a request that got through would change nothing.
+  - They are sent only after the account is confirmed to have exactly the `casa_tagger` role.
+- with `--sign-in-probes`, also checks that `wp-login.php` and XML-RPC refuse the account. These are off by default, because Wordfence may count each one as a failed sign-in.
+- with `--write-test` (dev only, and only while `DTR_WP_WRITES_ENABLED=True`), runs a round trip:
   1. creates two temporary tags, `casa-test-a` and `casa-test-b`;
   2. adds `casa-test-a` to one post, preferably one with an embed or iframe;
-  3. merges it into `casa-test-b`;
-  4. undoes the merge and checks that the post is back as it was, with its raw content unchanged byte for byte;
+  3. replaces it with `casa-test-b`, as a merge would;
+  4. puts the original tags back, as undoing the merge would, and checks that the post's tags and raw content are back as they were, byte for byte;
   5. deletes both tags.
+
+  If any step fails, the post's tags are restored and both tags are deleted anyway. Phase 1 sends these steps straight through the client. Once Phase 2 has merge and undo, the test switches to that code.
 
 **Troubleshooting:**
 
@@ -388,22 +403,57 @@ What ships:
 - **Sync,** through `dtr_sync` or a "Sync now" button. It copies:
   - all tags;
   - all posts in every status (publish, draft, pending, future, private), fetched with `context=edit`;
-  - for each post: title, status, dates, link, category IDs, tag IDs, the content as plain text, and a hash of the content.
+  - for each post: title, status, dates, link, categories, tags, the raw content, the content as plain text, and a hash of the content.
 
-  Later syncs use `modified_after` to fetch only changed posts. A full sync takes about 25 requests.
+  **A full sync** takes 25 requests: 17 pages of posts, 7 of tags and 1 of categories. It took 22–29 seconds per site.
+
+  **Later syncs** fetch only new and changed posts. They took 12 seconds on live, with 25 small requests:
+  1. They list every post's ID and modified date, which takes 17 small requests.
+  2. They fetch only the posts whose dates differ from casa's copy.
+  3. Posts missing from the list were deleted or trashed in WordPress. Before removing one, sync asks for it by ID. A post deleted while the list is being paged shifts the pages and can hide a different post, so a missing post isn't proof of deletion.
+
+  This replaced the planned `modified_after` filter, which can't detect deletions. It also compares dates in WordPress's own time zone, which is easy to get wrong.
+
+  Sync asks only for the fields it needs, for example `content.raw` rather than the whole `content`. That keeps WordPress from rendering every post's HTML.
 - **The posts table,** read-only in this phase.
   - Columns: date, title (linking to the post and to its WordPress edit screen), categories, tags shown as chips, status.
   - Filters: status, category, year, has a given tag, untagged only, title search.
   - 50 posts per page.
 - **A site switcher with two badges that are always visible:** **DEV / LIVE** and **DRY RUN / WRITES ON**.
-- **The `dtr_wp_check` and `dtr_snapshot` commands.**
+- **The `dtr_wp_check` and `dtr_snapshot` commands.** `dtr_sync --verify` also compares casa's counts with WordPress's own: posts in each status, tags, categories, and published posts with no tags. WordPress has no "untagged" filter, so the last count asks it for published posts that have none of its tags.
 
 **Done when:**
 
 - `dtr_wp_check` passes on dev and live;
 - a full sync completes on both sites;
-- the "untagged only" filter on live shows the same number of untagged posts as WordPress does (249 when this plan was written; live has gained posts since);
+- the "untagged only" filter on live shows the same number of untagged posts as WordPress does;
 - the tests pass.
+
+**Results on 2026-11-24** (run from Windows into a local SQLite copy):
+
+- **`dtr_wp_check`:** 32 checks passed on each site, with the sign-in probes off.
+- **Dev full sync:** 1,607 posts (1,605 published and 2 drafts), 631 tags and 17 categories. Every count matched WordPress, including 251 untagged published posts.
+- **Live full sync:** 1,658 posts (1,655 published and 3 drafts), 637 tags and 17 categories. Every count matched, including **249 untagged published posts**. The posts table's "untagged only" filter shows the same 249.
+- **Tests:** all 59 pass.
+
+**On emo-server, the same day, against Postgres:** the same results.
+- `dtr_wp_check` passed 32 checks on each site.
+- Every count matched WordPress's after the full syncs, which took 27s on dev and 21s on live.
+- The 59 tests passed.
+- The site switcher works, and `dtraleigh.log` appears on the Logs page.
+
+### Deploying Phase 1
+
+1. In `/home/leo/workspace/casa/.env` on emo-server:
+   - add the four `DTR_*` credential lines;
+   - add `DTR_WP_WRITES_ENABLED=False`;
+   - then run `chmod 600 .env` (step 0.6).
+2. Run the usual deploy steps (see "Server deploy steps" under Testing). The migrations are in the repo, so `makemigrations` should report no changes. The second migration creates the `live` and `dev` sites.
+3. Run `python manage.py dtr_wp_check --site dev` and `--site live`.
+4. Run `python manage.py dtr_sync --site dev --verify` and `--site live --verify`. The first sync of each site takes about 30 seconds. After that, the "Sync now" button is enough.
+5. Run the tests: `python manage.py test ai_lab_dtraleigh --keepdb`.
+6. Open `/dtraleigh/` and try the site switcher, the filters and "Sync now".
+7. Check that `dtraleigh.log` appears on the Logs page after a sync.
 
 ---
 
