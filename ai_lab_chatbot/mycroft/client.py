@@ -211,24 +211,27 @@ def embed_text(text) -> list[float]:
     return list(resp.embeddings[0])
 
 
-def complete_chat(messages, model=None, options=None) -> str:
+def complete_chat(messages, model=None, options=None, format=None) -> str:
     """Non-streaming chat completion, returned as a single string.
 
     Used for short off-band calls (e.g. generating a conversation title,
     learning extraction, tool routing) that shouldn't tie up the streaming path.
     `model` overrides the configured default, so these calls can match the
     conversation's selected model. `options` adds Ollama options such as
-    temperature.
+    temperature. `format` is 'json' or a JSON schema, for structured output
+    (used by the DTRaleigh tag tool); it is left out of the request when None.
 
     num_ctx always matches stream_chat. Ollama reloads a model whose context
     size changes between requests, so a mismatch here would reload it twice per
     message.
     """
+    extra = {'format': format} if format is not None else {}
     resp = _client().chat(
         model=model or settings.OLLAMA_CHAT_MODEL,
         messages=messages,
         stream=False,
         options={'num_ctx': settings.MYCROFT_NUM_CTX, **(options or {})},
+        **extra,
     )
     log_ps('chat complete done')
     return (resp.message.content or '').strip()

@@ -12,6 +12,7 @@
 {% endblock %}
 
 {% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
 {% if no_site %}
     <div class="alert alert-warning">No sites are set up yet. Run <code>python manage.py migrate ai_lab_dtraleigh --database=ai_lab</code>.</div>
 {% else %}

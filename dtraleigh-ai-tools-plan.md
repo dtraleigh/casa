@@ -1,14 +1,17 @@
 # DTRaleigh AI Tools — Planning Doc
 
-**Status:** Revision 6 (2026-11-24).
+**Status:** Revision 7 (2026-11-24).
 - **Phase 0 is done** on dev and live: the plugin, the `casa-tagger` account and the application passwords are set up.
 - **Phase 1 is done**, deployed to emo-server on 2026-11-24:
   - `dtr_wp_check` passes on dev and live;
   - full syncs complete on both, and every count matches WordPress's, including live's 249 untagged published posts;
   - the 59 tests pass on Postgres;
   - the site switcher works, and `dtraleigh.log` appears on the Logs page.
-- **The write round trip** (`dtr_wp_check --write-test`) is built but has not been run. It waits for your OK.
-- **Phase 2** waits until you say go.
+- **Phase 2 is built and tested on Windows**, not yet deployed. Nothing has been written to either site.
+  - The duplicate finder, run on live's real tags, reproduces this plan's 12 exact groups and its three typo pairs.
+  - Dry runs against dev's real WordPress worked for a merge, two renames and a category conversion.
+  - The 98 tests pass.
+  - The remaining steps write to WordPress: the write test, then rollout stages 2 and 3. Each waits for your OK. See "Deploying and running Phase 2".
 - Revision 2 added your first answers: duplicates are merged before enrichment, districts follow the Downtown Raleigh Alliance (DRA), WordPress gets a custom role plugin, modified dates may change, suggestions may run overnight, and dtraleigh.com is the only site.
 - Revision 3: district tags are named "… District", a post can have several districts, redirects are dropped, and the role of categories is under discussion.
 - Revision 4: all questions are answered.
@@ -28,7 +31,7 @@
 |---|---|---|---|
 | 0 | WordPress setup: custom role plugin, account, application password, verification | — | Done on dev and live (the write test is built and waits for your OK) |
 | 1 | DTRaleigh AI Tools section, WordPress connection, read-only sync and posts table | No | Done (deployed 2026-11-24) |
-| 2 | Tag cleanup: merge duplicates, fix names, carry out the categories decision. Also builds the safe write path (dry-run, change log, undo). | Yes | Not started |
+| 2 | Tag cleanup: merge duplicates, fix names, carry out the categories decision. Also builds the safe write path (dry-run, change log, undo). | Yes | Built and tested; deploy, then dev and live rollout need your OK |
 | 3 | Rules (including districts) and the suggestion engine | No | Not started |
 | 4 | Review workflow: table, groups, new-tag inbox, keyboard | No | Not started |
 | 5 | Apply enrichment to WordPress | Yes | Not started |
@@ -130,32 +133,36 @@ ai_lab_dtraleigh/
 │       ├── rules.html          # rules editor
 │       ├── districts.html      # map place tags to districts in bulk
 │       ├── apply.html          # dry-run preview, then confirm
-│       ├── changes.html        # change log and undo
+│       ├── changes.html        # change log, and the runner for queued batches
+│       ├── batch.html          # one batch: its changes, run, undo
 │       └── draft.html          # pre-publish helper
 ├── models.py
 ├── admin.py
-├── views.py                    # thin: web concerns only
+├── views.py                    # thin: web concerns only (Phase 1 pages)
+├── views_cleanup.py            # Phase 2 pages: cleanup, apply, change log
 ├── urls.py                     # /dtraleigh/
 ├── tools.py                    # list of tools shown on the landing page
 ├── wordpress/
 │   ├── client.py               # REST client; the ONLY code that writes to WordPress
 │   ├── sync.py                 # copies posts and tags into the local cache
+│   ├── checks.py               # what dtr_wp_check runs, including the write test
 │   └── mu-plugin/
 │       └── casa-tagger.php     # custom role plugin; copied to wp-content/mu-plugins/
 ├── tagging/
 │   ├── text.py                 # HTML to plain text (title, body, captions, alt text)
 │   ├── duplicates.py           # finds duplicate tag groups
-│   ├── merge.py                # plans and runs merges and renames
+│   ├── merge.py                # finds candidates; plans merges, renames and category conversions
 │   ├── rules.py                # aliases, implications, blocklist, groups
 │   ├── candidates.py           # which existing tags the model may choose from
 │   ├── prompts.py
 │   ├── suggest.py              # runs the pipeline for one post
-│   └── apply.py                # merge, write, log, undo
+│   └── apply.py                # runs batches (write, log), and undo
 └── management/commands/
     ├── dtr_wp_check.py         # verify credentials and permissions
     ├── dtr_sync.py
+    ├── dtr_find_duplicates.py  # "Find candidates" from the shell (for the slow model pass)
     ├── dtr_suggest.py          # bulk suggestions (run overnight in tmux)
-    ├── dtr_apply.py            # dry-run by default; --commit to write
+    ├── dtr_apply.py            # dry-run by default; --commit to write; --undo
     ├── dtr_snapshot.py         # export every post's tags to JSON
     └── dtr_eval.py             # score suggestions against hand-tagged posts
 ```
@@ -174,12 +181,13 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 | `WPTag` | site, WordPress tag ID, name, slug, description, post count |
 | `WPCategory` | the same fields for categories, plus the parent category. Added in Phase 1, so the posts table can show category names and filter by them. |
 | `WPPost` | site, WordPress post ID, title, status, published and modified dates, link, categories and tags (as links to `WPCategory` and `WPTag`), raw content, plain text, content hash, enrichment status. The raw content is kept so the plain text can be rebuilt without another sync, for example when Phase 3 adds alt text. Enrichment status arrives with suggestions in Phase 3. |
-| `TagMerge` | site, the tag to keep, the tags to fold into it, its final name, how the group was found (exact match, typo, model hint, manual), status (proposed, approved, dismissed, applied) |
-| `TagRule` | rule type (implies, alias, never, guidance), source tag or phrase, target tag, text, active flag, notes |
+| `TagMerge` | site, the tag to keep, the tags to fold into it, its final name, how the group was found (exact match, typo, model hint, manual, capitalization, rename), status (to review, later, approved, not duplicates, applied, undone). A group of one tag is a rename. Tags are stored as WordPress IDs, so the record outlives the tags a merge deletes. |
+| `CategoryConversion` | site, the category, the tag it becomes, the fallback category for posts left with none, status. Added in Phase 2. |
+| `TagRule` | rule type (implies, alias, never, guidance), source tag or phrase, target tag, text, active flag, notes, and the merge batch that created it. Phase 2 creates only aliases. |
 | `TagGroup`, `TagGroupMember` | a group such as "Districts", with its description and a maximum per post; each member tag has its own description |
 | `Suggestion` | post, model, prompt version, rules hash, prompt, raw output, status, timestamps, "golden" flag (used for evaluation) |
 | `SuggestedTag` | suggestion, tag (or a new tag's name), kind (an addition, or a flag on an existing tag), source, reason, selected flag |
-| `ChangeBatch`, `Change` | per batch: who, when, site, dry-run flag. Per change: its type (post tags, post categories, tag create, tag rename, tag delete, category delete), the state before and after, and when it was undone |
+| `ChangeBatch`, `Change` | per batch: who, when, site, dry-run flag, status, and the batch it undoes, if any. Per change: its type (a post's tags and categories, tag create, tag rename, tag delete, category create, category delete), what it was meant to do, the state before and after, and when it was undone. A post's tags and categories change in one request, so they share one change. |
 
 ### URL layout
 
@@ -198,7 +206,9 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 | POST | `/dtraleigh/tags/posts/<id>/review/` | Save tag edits; approve or skip |
 | GET/POST | `/dtraleigh/tags/apply/` | Dry-run preview, then confirm (for merges and enrichment) |
 | GET | `/dtraleigh/tags/changes/` | Change log |
-| POST | `/dtraleigh/tags/changes/<batch>/undo/` | Undo a batch |
+| GET | `/dtraleigh/tags/changes/<batch>/` | One batch: every change, before and after |
+| POST | `/dtraleigh/tags/changes/<batch>/run/` | Run about 20 seconds of a batch. The page calls it until the batch is done. |
+| POST | `/dtraleigh/tags/changes/<batch>/undo/` | Plan an undo of a batch, as a new batch to check and then run |
 | GET/POST | `/dtraleigh/tags/draft/` | Pre-publish helper |
 
 Every page requires login **and** staff status, because casa.leoandjen.com is reachable from the internet. Every request that changes something is a POST with a CSRF token.
@@ -467,10 +477,12 @@ What ships:
 
 | How it was found | Example | Reliability |
 |---|---|---|
-| **Exact match** after ignoring case, punctuation, a leading "The", plurals and abbreviations (blvd, st, ave …) | `capital blvd` / `capital boulevard` | High. 12 groups today. |
-| **Typo** (fuzzy match, ignoring tags that differ only by street number) | `Citrix` / `ctrix`, `Smokey Hollow` / `Smoky Hollow` | Medium. Expect some false matches. |
-| **Model hint.** One pass in which the local model reads the full tag list along with a few post titles per tag, and proposes "these look like the same thing". | `RUS Bus` / `Raleigh Union Station Bus Facility`, `Dix Park` / `Dorothea Dix` | Low. Every one needs your judgment. |
+| **Exact match** after ignoring case, punctuation, a leading "The", plurals and abbreviations (blvd, st, ave …) | `capital blvd` / `capital boulevard` | High. 13 groups on live: this plan's 12, plus two tags both named `St. Mary's Street`. |
+| **Typo** (one or two letters apart, ignoring tags that differ in a number) | `Citrix` / `ctrix`, `Smokey Hollow` / `Smoky Hollow` | Medium. 6 groups on live: this plan's three, plus three false matches to dismiss (`R-Line` / `M-Line`, `Pizza` / `zpizza`, `Bicycles` / `B-cycle`). |
+| **Model hint.** One pass in which the local model reads the full tag list, with each tag's post count, and proposes "these look like the same thing". Post titles were left out, because they don't fit in the 8K context alongside 637 tag names. Run it with "Also ask the model" or `dtr_find_duplicates --model`. | `RUS Bus` / `Raleigh Union Station Bus Facility`, `Dix Park` / `Dorothea Dix` | Low. Every one needs your judgment. Not yet tried against Ollama. |
 | **Manual.** You pick any tags and merge them. | | — |
+
+"Find candidates" also lists the capitalization renames, the two district renames and the ten categories to convert. A group, rename or category is listed only once, so whatever you decide about it sticks.
 
 Each group shows every tag with its post count, a few sample post titles, and how often the tags appear on the same posts. Tags that often appear together are probably related rather than duplicates.
 
@@ -482,7 +494,9 @@ For each group you can:
 - **Not duplicates:** remembered, so the group doesn't come back;
 - **Later.**
 
-Separately, a **capitalization list** proposes title-case names for the 68 lowercase tags. You edit the names and approve them in bulk.
+Separately, a **capitalization list** proposes title-case names for the 68 lowercase tags. You edit the names and approve them in bulk. A tag that is in an open duplicate group is left off the list, because the group's final name covers it, so live shows 60.
+
+A tag can be in only one approved group at a time. Approving a second group that shares a tag is refused.
 
 **Renaming vs. merging:**
 
@@ -495,21 +509,38 @@ Old tag URLs are not preserved: by your decision there are no redirects. The old
 
 Merges go through the same preview → confirm → log steps as every other write. For a group with tag `W` to keep and tags `L1…Ln` to fold in:
 
-1. If `W`'s name changed, rename it.
-2. For each post that has any of the `L` tags:
+1. For each post that has any of the `L` tags:
    1. read its current tags from WordPress;
    2. write `final = (current − L tags) + W`;
    3. log the change.
-3. Re-check WordPress to confirm that no posts still use the `L` tags.
-4. Delete each `L` tag, logging its name, slug, description and post list first.
-5. Add an **Alias rule** (Phase 3): old name ⇒ `W`. A future post that mentions "capital blvd" then gets `Capital Boulevard`.
+2. For each `L` tag:
+   1. ask WordPress whether any post still uses it, and move those posts too;
+   2. log its name, slug, description and post list;
+   3. delete it.
+3. If `W`'s name changed, rename it.
+4. Add an **Alias rule** (Phase 3): old name ⇒ `W`. A future post that mentions "capital blvd" then gets `Capital Boulevard`. Names that differ from the final name only in case get no alias. Rules that pointed at a deleted `L` tag are moved to `W`.
 
-**Undoing a merge** reverses each step:
+**Why the rename comes last** (the plan first had it first): the new name's slug often belongs to an `L` tag. For example, keeping `capital blvd` as `Capital Boulevard` needs the slug `capital-boulevard`, which is taken until `capital boulevard` is deleted.
 
+**How a batch runs:**
+- **One batch per item.** Each merge, rename or category conversion is its own batch, so each can be undone on its own.
+- **Planned at the start.** The plan is made from casa's copy of the site just before the batch starts, so an earlier merge in the same run is already accounted for.
+- **Short steps.** The web page runs a batch about 20 seconds at a time, because nginx stops a request after 60. A batch that stops on an error keeps its place: "Continue" retries from the change that failed. `dtr_apply` runs batches to the end without steps.
+- **Casa's copy follows along.** It is updated as each change lands, so no sync is needed afterwards.
+- **No double runs.** A lock keeps two windows from running the same batch.
+
+**Undoing a merge** reverses each step, newest first:
+
+- rename `W` back;
 - recreate each `L` tag with the same name, slug and description (it gets a new WordPress ID);
 - put the `L` tags back on the posts that had them;
 - remove `W` from posts that didn't have it before;
 - remove the alias rule.
+
+**How undo works:**
+- **It's a new batch.** It is worked out from what the original batch recorded, not from casa's copy of the site. It appears as its own batch to check before you run it, and it can be dry-run first.
+- **It keeps later edits.** Like every change, it re-reads WordPress first, so tags added since the merge stay.
+- **It removes only what the batch made.** Undoing a category conversion deletes the tag it created only if no post uses it any more, and never deletes a tag that existed before.
 
 **Scale:** merges and renames touch a few hundred posts at most. Posts' modified dates will change, which you said is fine.
 
@@ -543,6 +574,34 @@ Each conversion uses the same preview → confirm → log → undo path as a mer
 - the 10 dormant categories are tags, and only the 7 kept categories remain;
 - the district renames are done (`Government District` → `Capital District`, `Glenwood South` → `Glenwood South District`; see Phase 3);
 - the change log shows every step, and undoing one merge on dev restored it completely.
+
+**Results on 2026-11-24** (Windows, local SQLite copy, no writes):
+
+- **Finding candidates** on live: 13 exact groups, 6 typo groups, 60 capitalization renames, 2 district renames, and the 10 categories to convert. On dev: 14 exact groups, 6 typo groups, the same 60 capitalization renames and 2 district renames, and the same 10 categories.
+- **Dry runs against dev's real WordPress**, with the kill switch off:
+  - a merge (`Mural` / `Murals`);
+  - a capitalization rename (`survey` → `Survey`);
+  - the `Government District` rename;
+  - turning "Vicissitudes of the Oak City" into a tag: its one post with no other category falls back to Downtown Culture, and the two that also have Featured keep Featured.
+- **Tests** run against a fake WordPress: merge, rename, category conversion and undo. Undo puts back every post's tags and categories, and the tags' names, slugs and descriptions. Changes made in WordPress meanwhile are kept, a dry run sends nothing, and a stopped batch resumes. All 98 pass.
+
+### Deploying and running Phase 2
+
+1. **Deploy** with the usual server steps (see Testing). There is one new migration, `0003`.
+2. **Run the tests:** `python manage.py test ai_lab_dtraleigh --keepdb`.
+3. **Run the write test on dev** (needs your OK):
+   1. set `DTR_WP_WRITES_ENABLED=True` in `.env`;
+   2. run `python manage.py dtr_wp_check --site dev --write-test`. It now goes through the real merge and undo code, and both batches appear in dev's change log.
+4. **Rollout stage 2, on dev with writes on** (needs your OK):
+   1. on the Cleanup page, click "Find candidates";
+   2. approve 3–5 merges and some renames;
+   3. on the Apply page, dry-run them, then apply them;
+   4. check the tag pages on dev.dtraleigh.com;
+   5. undo one merge from its batch page, and check that the tag and its posts are back.
+5. **Set `DTR_WP_WRITES_ENABLED=False` again,** then `sudo systemctl restart gunicorn-casa` so the web app sees it.
+6. **Rollout stage 3, live:**
+   1. run `python manage.py dtr_snapshot --site live` first;
+   2. apply in small batches, dry-running each first.
 
 ---
 

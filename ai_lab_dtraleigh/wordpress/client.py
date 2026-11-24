@@ -285,11 +285,11 @@ class WordPressClient:
             params['include'] = ','.join(str(i) for i in sorted(include))
         return [decode_term(t) for page in self.iter_pages(f'/wp/v2/{taxonomy}', params) for t in page]
 
-    def iter_post_pages(self, fields, *, statuses=POST_STATUSES, include=None):
+    def iter_post_pages(self, fields, *, statuses=POST_STATUSES, include=None, filters=None):
         """Pages of posts in the given statuses, with context=edit so raw fields are included."""
         params = {
             'status': ','.join(statuses), 'context': 'edit', '_fields': fields,
-            'orderby': 'id', 'order': 'asc',
+            'orderby': 'id', 'order': 'asc', **(filters or {}),
         }
         if include:
             params['include'] = ','.join(str(i) for i in sorted(include))
@@ -300,6 +300,29 @@ class WordPressClient:
         if fields:
             params['_fields'] = fields
         return self.get(f'/wp/v2/posts/{int(post_id)}', params)
+
+    def post_terms(self, post_ids):
+        """{post ID: {'tags': [...], 'categories': [...]}} read fresh from WordPress.
+        Posts that no longer exist (or are in the trash) are left out."""
+        terms = {}
+        for page in self.iter_post_pages('id,tags,categories', include=post_ids):
+            for post in page:
+                terms[post['id']] = {'tags': sorted(post.get('tags') or []),
+                                     'categories': sorted(post.get('categories') or [])}
+        return terms
+
+    def posts_with_term(self, taxonomy, term_id):
+        """Every post, in any status sync reads, that has this tag or category, with its current terms."""
+        posts = []
+        for page in self.iter_post_pages('id,tags,categories', filters={taxonomy: int(term_id)}):
+            posts.extend({'id': p['id'], 'tags': sorted(p.get('tags') or []),
+                          'categories': sorted(p.get('categories') or [])} for p in page)
+        return posts
+
+    def get_term(self, taxonomy, term_id):
+        """One tag or category, name decoded. Raises WordPressError (code rest_term_invalid) if it's gone."""
+        fields = TAG_FIELDS if taxonomy == 'tags' else CATEGORY_FIELDS
+        return decode_term(self.get(f'/wp/v2/{taxonomy}/{int(term_id)}', {'_fields': fields}))
 
     # -- writes: every one goes through _write ---------------------------
 
@@ -319,23 +342,33 @@ class WordPressClient:
 
     def create_tag(self, name, *, slug=None, description=None, dry_run=True):
         """Create a tag. If WordPress already has one with that name, returns it with existed=True."""
+        return self._create_term('tags', name, slug=slug, description=description, dry_run=dry_run)
+
+    def create_category(self, name, *, slug=None, description=None, parent=None, dry_run=True):
+        """Create a category (undo uses this to restore a deleted one)."""
+        return self._create_term('categories', name, slug=slug, description=description, parent=parent,
+                                 dry_run=dry_run)
+
+    def _create_term(self, taxonomy, name, *, slug=None, description=None, parent=None, dry_run):
+        path = f'/wp/v2/{taxonomy}'
+        fields = TAG_FIELDS if taxonomy == 'tags' else CATEGORY_FIELDS
         payload = {'name': name}
         if slug:
             payload['slug'] = slug
         if description:
             payload['description'] = description
+        if parent:
+            payload['parent'] = int(parent)
         try:
-            result = self._write('POST', '/wp/v2/tags', payload, dry_run=dry_run,
-                                 params={'_fields': TAG_FIELDS},
+            result = self._write('POST', path, payload, dry_run=dry_run, params={'_fields': fields},
                                  simulated={'id': None, 'name': name, 'slug': slug or ''})
         except WordPressError as exc:
             term_id = exc.data.get('term_id')
             if exc.code != 'term_exists' or not term_id:
                 raise
-            existing = self.get(f'/wp/v2/tags/{int(term_id)}', {'_fields': TAG_FIELDS})
-            logger.info('%s already has tag %r (id %s); using it', self.host, name, term_id)
-            return WriteResult('POST', '/wp/v2/tags', payload, sent=True,
-                               data=decode_term(existing), existed=True)
+            existing = self.get(f'{path}/{int(term_id)}', {'_fields': fields})
+            logger.info('%s already has %s %r (id %s); using it', self.host, taxonomy, name, term_id)
+            return WriteResult('POST', path, payload, sent=True, data=decode_term(existing), existed=True)
         if result.sent:
             result.data = decode_term(result.data)
         return result
@@ -363,22 +396,30 @@ class WordPressClient:
 
     def set_post_tags(self, post_id, tag_ids, *, dry_run=True):
         """Replace a post's whole tag list. WordPress has no "add one tag" request."""
-        return self._set_post_terms(post_id, 'tags', tag_ids, dry_run=dry_run)
+        return self.set_post_terms(post_id, tags=tag_ids, dry_run=dry_run)
 
     def set_post_categories(self, post_id, category_ids, *, dry_run=True):
-        return self._set_post_terms(post_id, 'categories', category_ids, dry_run=dry_run)
+        return self.set_post_terms(post_id, categories=category_ids, dry_run=dry_run)
 
-    def _set_post_terms(self, post_id, field, ids, *, dry_run):
-        wanted = sorted({int(i) for i in ids})
+    def set_post_terms(self, post_id, *, tags=None, categories=None, dry_run=True):
+        """Replace a post's tags, categories or both, in one request, and check what WordPress saved."""
+        payload = {}
+        if tags is not None:
+            payload['tags'] = sorted({int(i) for i in tags})
+        if categories is not None:
+            payload['categories'] = sorted({int(i) for i in categories})
+        if not payload:
+            raise ValueError('set_post_terms needs tags or categories')
         path = f'/wp/v2/posts/{int(post_id)}'
-        result = self._write('POST', path, {field: wanted}, dry_run=dry_run,
-                             params={'_fields': f'id,{field},modified_gmt'},
-                             simulated={'id': post_id, field: wanted})
+        result = self._write('POST', path, payload, dry_run=dry_run,
+                             params={'_fields': ','.join(['id', *payload, 'modified_gmt'])},
+                             simulated={'id': post_id, **payload})
         if result.sent:
-            saved = sorted(result.data.get(field) or [])
-            if saved != wanted:
-                raise WordPressError(f'WordPress saved {field} {saved}, not {wanted}',
-                                     method='POST', path=path)
+            for field, wanted in payload.items():
+                saved = sorted(result.data.get(field) or [])
+                if saved != wanted:
+                    raise WordPressError(f'WordPress saved {field} {saved}, not {wanted}',
+                                         method='POST', path=path)
         return result
 
     # -- probes for dtr_wp_check -----------------------------------------

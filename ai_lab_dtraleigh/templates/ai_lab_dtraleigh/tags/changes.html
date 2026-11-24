@@ -1,0 +1,65 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Change log{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<h1 class="h3 mb-3">Change log for {{ site.name }}</h1>
+
+{% if run_ids %}
+<div class="card mb-4 border-primary" id="runner">
+    <div class="card-body">
+        <h2 class="h6">Running {{ run_ids|length }} batch(es), one after another</h2>
+        <p class="small text-body-secondary mb-2">Keep this page open until they finish. If it closes, open a batch and click Run to carry on where it stopped.</p>
+        {% for id in run_ids %}
+            <div class="mb-2">
+                <a class="small" href="{% url 'ai_lab_dtraleigh:batch' id %}">#{{ id }}</a>
+                <span class="small text-body-secondary" id="status-{{ id }}">Waiting</span>
+                <div class="progress" style="height: .5rem;" role="progressbar" aria-label="Batch {{ id }}"><div class="progress-bar" id="bar-{{ id }}" style="width: 0"></div></div>
+            </div>
+        {% endfor %}
+        {% csrf_token %}
+        <noscript><p class="small text-danger mb-0">JavaScript is off: open each batch and click Run.</p></noscript>
+    </div>
+</div>
+{% include 'ai_lab_dtraleigh/tags/_runner.html' %}
+<script>
+    dtrRunBatches({{ run_ids|safe }}, dtrShowProgress).then(function (stopped) {
+        if (!stopped) { window.location = "{% url 'ai_lab_dtraleigh:changes' %}"; }
+    });
+</script>
+{% endif %}
+
+{% if page.paginator.count %}
+<div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead><tr><th scope="col">#</th><th scope="col">When</th><th scope="col">What</th><th scope="col">Run</th><th scope="col">Status</th><th scope="col">Changes</th><th scope="col">By</th></tr></thead>
+        <tbody>
+        {% for b in page %}
+            <tr>
+                <td class="small">{{ b.pk }}</td>
+                <td class="small text-nowrap">{{ b.created_at|date:"Y-m-d H:i" }}</td>
+                <td><a href="{% url 'ai_lab_dtraleigh:batch' b.pk %}">{{ b.label }}</a>{% if b.undone_at %} <span class="badge text-bg-secondary">undone</span>{% endif %}</td>
+                <td>{% if b.dry_run %}<span class="badge text-bg-success">dry run</span>{% else %}<span class="badge text-bg-warning">written</span>{% endif %}</td>
+                <td class="small">{{ b.get_status_display }}{% if b.error %}<div class="text-danger">{{ b.error|truncatechars:120 }}</div>{% endif %}</td>
+                <td class="small">{{ b.n_done }} done{% if b.n_skipped %}, {{ b.n_skipped }} skipped{% endif %}{% if b.n_pending %}, {{ b.n_pending }} to go{% endif %}</td>
+                <td class="small">{{ b.username }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% if page.paginator.num_pages > 1 %}
+<nav aria-label="Pages">
+    <ul class="pagination pagination-sm">
+        {% if page.has_previous %}<li class="page-item"><a class="page-link" href="{% querystring page=page.previous_page_number run=None %}">Newer</a></li>{% endif %}
+        <li class="page-item disabled"><span class="page-link">Page {{ page.number }} of {{ page.paginator.num_pages }}</span></li>
+        {% if page.has_next %}<li class="page-item"><a class="page-link" href="{% querystring page=page.next_page_number run=None %}">Older</a></li>{% endif %}
+    </ul>
+</nav>
+{% endif %}
+{% else %}
+    <p class="text-body-secondary">Nothing yet. Batches appear here once you dry-run or apply something.</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,110 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Batch #{{ batch.pk }}{% endblock %}
+
+{% block extra_css %}
+<style>
+    .chip { display: inline-block; border-radius: 1rem; padding: 0 .5rem; margin: 0 .25rem .25rem 0; font-size: .8rem; }
+    .chip-add { background: var(--bs-success-bg-subtle); color: var(--bs-success-text-emphasis); }
+    .chip-remove { background: var(--bs-danger-bg-subtle); color: var(--bs-danger-text-emphasis); }
+    .chip-rename { background: var(--bs-info-bg-subtle); color: var(--bs-info-text-emphasis); }
+</style>
+{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<div class="d-flex flex-wrap align-items-start gap-3 mb-3">
+    <div class="me-auto">
+        <h1 class="h4 mb-1">#{{ batch.pk }} {{ batch.label }}</h1>
+        <div class="small">
+            {% if batch.site.is_live %}<span class="badge text-bg-danger">LIVE</span>{% else %}<span class="badge text-bg-info">DEV</span>{% endif %}
+            {{ batch.site.name }} &middot;
+            {% if batch.dry_run %}<span class="badge text-bg-success">dry run: sends nothing</span>{% else %}<span class="badge text-bg-warning">writes to WordPress</span>{% endif %}
+            &middot; {{ batch.get_kind_display }} &middot; created {{ batch.created_at|date:"Y-m-d H:i" }}{% if batch.username %} by {{ batch.username }}{% endif %}
+            {% if batch.undo_of %}&middot; undoes <a href="{% url 'ai_lab_dtraleigh:batch' batch.undo_of.pk %}">#{{ batch.undo_of.pk }}</a>{% endif %}
+        </div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        {% if can_run %}
+            <form method="post" action="{% url 'ai_lab_dtraleigh:batch_run' batch.pk %}" id="run-form">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm {% if batch.dry_run %}btn-primary{% else %}btn-danger{% endif %}"
+                        {% if not batch.dry_run %}onclick="return confirm('Send these changes to {{ batch.site.name|escapejs }}?');"{% endif %}>
+                    {% if batch.status == 'queued' %}Run{% else %}Continue{% endif %}{% if batch.dry_run %} dry run{% endif %}
+                </button>
+            </form>
+        {% endif %}
+        {% if can_undo %}
+            <form method="post" action="{% url 'ai_lab_dtraleigh:batch_undo' batch.pk %}">
+                {% csrf_token %}
+                <button type="submit" name="mode" value="dry_run" class="btn btn-sm btn-outline-secondary">Dry-run the undo</button>
+                {% if writes_enabled %}<button type="submit" name="mode" value="apply" class="btn btn-sm btn-outline-danger">Undo&hellip;</button>{% endif %}
+            </form>
+        {% endif %}
+    </div>
+</div>
+
+<div class="mb-3">
+    <div class="small mb-1" id="status-{{ batch.pk }}">
+        {{ progress.status_label }}{% if progress.total %}: {{ progress.done }} of {{ progress.total }}{% elif not progress.prepared %}: the plan is made from casa's copy of the site when it starts{% endif %}
+        {% if batch.undone_at %} &middot; undone {{ batch.undone_at|date:"Y-m-d H:i" }}{% endif %}
+    </div>
+    <div class="progress" style="height: .5rem;" role="progressbar" aria-label="Progress">
+        <div class="progress-bar" id="bar-{{ batch.pk }}" style="width: {% if progress.total %}{% widthratio progress.done progress.total 100 %}{% else %}0{% endif %}%"></div>
+    </div>
+</div>
+{% if batch.error %}<div class="alert alert-danger py-2">{{ batch.error }}</div>{% endif %}
+{% if not batch.dry_run and not can_run and batch.status != 'done' and not batch.undone_at %}
+    <div class="alert alert-secondary py-2">Writes are off, so this batch can't continue until DTR_WP_WRITES_ENABLED is True.</div>
+{% endif %}
+{% if undos %}
+    <p class="small">Undo batches: {% for u in undos %}<a href="{% url 'ai_lab_dtraleigh:batch' u.pk %}">#{{ u.pk }}</a> ({% if u.dry_run %}dry run, {% endif %}{{ u.get_status_display|lower }}){% if not forloop.last %}, {% endif %}{% endfor %}</p>
+{% endif %}
+{% if rules %}
+    <p class="small">Alias rules added: {% for r in rules %}"{{ r.phrase }}" &rArr; {{ r.target_name }}{% if not forloop.last %}; {% endif %}{% endfor %}. Undoing the merge removes them.</p>
+{% endif %}
+
+{% if rows %}
+<div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead><tr><th scope="col">Step</th><th scope="col">Change</th><th scope="col">What</th><th scope="col">Detail</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+        {% for row in rows %}
+            {% with c=row.change %}
+            <tr>
+                <td class="small">{{ c.seq }}</td>
+                <td class="small text-nowrap">{{ c.get_change_type_display }}</td>
+                <td class="small">
+                    {% if c.change_type == 'post_terms' %}<a href="{{ batch.site.base_url }}/wp-admin/post.php?post={{ c.wp_id }}&amp;action=edit" target="_blank" rel="noopener">{{ c.label|default:c.wp_id }}</a>{% else %}{{ c.label }}{% endif %}
+                </td>
+                <td>{% for css, text in row.chips %}<span class="chip chip-{{ css }}">{{ text }}</span>{% endfor %}</td>
+                <td class="small">
+                    {% if c.status == 'done' %}<span class="text-success">{% if batch.dry_run %}Would send{% else %}Done{% endif %}</span>{% elif c.status == 'skipped' %}Skipped{% else %}Pending{% endif %}
+                    {% if c.undone_at %}<span class="badge text-bg-secondary">undone</span>{% endif %}
+                    {% if c.note %}<div class="text-body-secondary">{{ c.note }}</div>{% endif %}
+                </td>
+            </tr>
+            {% endwith %}
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% elif not progress.prepared %}
+    <p class="text-body-secondary small">The changes are listed once the batch starts.</p>
+{% else %}
+    <p class="text-body-secondary small">No changes.</p>
+{% endif %}
+
+{% if can_run %}
+{% include 'ai_lab_dtraleigh/tags/_runner.html' %}
+<script>
+    document.getElementById('run-form').addEventListener('submit', function (event) {
+        if (event.defaultPrevented) { return; }
+        event.preventDefault();
+        this.querySelector('button').disabled = true;
+        dtrRunBatches([{{ batch.pk }}], dtrShowProgress).then(function () { window.location.reload(); });
+    });
+</script>
+{% endif %}
+{% endblock %}

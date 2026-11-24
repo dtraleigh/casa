@@ -149,6 +149,8 @@ MYCROFT_WEATHER_TIMEOUT = env.float("MYCROFT_WEATHER_TIMEOUT", default=10)
 DTR_WP_WRITES_ENABLED = env.bool("DTR_WP_WRITES_ENABLED", default=False)
 # Per-request timeout (seconds) for the WordPress REST API.
 DTR_WP_TIMEOUT = env.float("DTR_WP_TIMEOUT", default=20)
+# Ollama model for the tag tool (duplicate hints now, suggestions in Phase 3).
+DTR_TAGGER_MODEL = env("DTR_TAGGER_MODEL", default=OLLAMA_CHAT_MODEL)
 
 LOGIN_REDIRECT_URL = '/'
 LOGOUT_REDIRECT_URL = '/login/'

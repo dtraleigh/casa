@@ -1,6 +1,9 @@
 from django.urls import path
 
 from ai_lab_dtraleigh.views import index_view, posts_view, switch_site_view, sync_view
+from ai_lab_dtraleigh.views_cleanup import (
+    apply_view, batch_run_view, batch_undo_view, batch_view, changes_view, cleanup_view,
+)
 
 app_name = 'ai_lab_dtraleigh'
 
@@ -9,4 +12,10 @@ urlpatterns = [
     path('site/', switch_site_view, name='switch_site'),
     path('tags/', posts_view, name='posts'),
     path('tags/sync/', sync_view, name='sync'),
+    path('tags/cleanup/', cleanup_view, name='cleanup'),
+    path('tags/apply/', apply_view, name='apply'),
+    path('tags/changes/', changes_view, name='changes'),
+    path('tags/changes/<int:batch_id>/', batch_view, name='batch'),
+    path('tags/changes/<int:batch_id>/run/', batch_run_view, name='batch_run'),
+    path('tags/changes/<int:batch_id>/undo/', batch_undo_view, name='batch_undo'),
 ]

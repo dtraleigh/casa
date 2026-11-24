@@ -1,0 +1,38 @@
+{# Runs batches in short steps, so no request outlasts nginx's timeout. Needs a CSRF token on the page. #}
+<script>
+(function () {
+    const base = "{% url 'ai_lab_dtraleigh:changes' %}";
+    const csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
+
+    async function step(id) {
+        const response = await fetch(base + id + '/run/', {
+            method: 'POST', credentials: 'same-origin',
+            headers: {'X-CSRFToken': csrf, 'Accept': 'application/json'},
+        });
+        if (!response.ok) {
+            return {id: id, finished: true, status: 'failed', blocked: 'The server answered ' + response.status + '.'};
+        }
+        return response.json();
+    }
+
+    // Runs each batch to the end in turn. Stops at the first one that stops or can't run.
+    window.dtrRunBatches = async function (ids, show) {
+        for (const id of ids) {
+            for (;;) {
+                const progress = await step(id);
+                show(progress);
+                if (progress.blocked || progress.status === 'failed') { return progress; }
+                if (progress.finished) { break; }
+            }
+        }
+        return null;
+    };
+
+    window.dtrShowProgress = function (p) {
+        const bar = document.getElementById('bar-' + p.id);
+        const label = document.getElementById('status-' + p.id);
+        if (bar && p.total) { bar.style.width = Math.round(100 * p.done / p.total) + '%'; }
+        if (label) { label.textContent = p.blocked || (p.status_label + (p.total ? ': ' + p.done + ' of ' + p.total : '') + (p.error ? ': ' + p.error : '')); }
+    };
+})();
+</script>

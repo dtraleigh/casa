@@ -1,0 +1,227 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Tag cleanup{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<div class="d-flex flex-wrap align-items-start gap-3 mb-3">
+    <div class="me-auto">
+        <h1 class="h3 mb-1">Tag cleanup</h1>
+        <p class="text-body-secondary mb-0 small">
+            Decide here; nothing changes in WordPress until you apply it on the Apply page.
+            Merging moves the posts to the tag you keep and deletes the others. Renaming also changes the
+            tag's address to match. Old tag addresses stop working.
+        </p>
+    </div>
+    <form method="post" action="?show={{ tab }}" class="d-flex gap-2">
+        {% csrf_token %}
+        <button type="submit" name="action" value="find" class="btn btn-sm btn-primary" {% if not has_tags %}disabled{% endif %}
+                title="Exact matches, typos, lowercase names, the district renames and the categories to turn into tags">
+            <i class="bi bi-search me-1" aria-hidden="true"></i>Find candidates
+        </button>
+        <button type="submit" name="action" value="find_model" class="btn btn-sm btn-outline-secondary" {% if not has_tags %}disabled{% endif %}
+                title="Also asks {{ model_name }} for groups that name the same thing. Can take a minute.">
+            Also ask the model
+        </button>
+    </form>
+</div>
+{% if not has_tags %}
+    <div class="alert alert-secondary">Sync {{ site.name }} first, on the Posts tab.</div>
+{% endif %}
+
+{# ---------------------------------------------------------------- groups #}
+<h2 class="h5 mt-4" id="groups">Duplicate groups</h2>
+<ul class="nav nav-pills mb-3">
+    {% for t in tabs %}
+        <li class="nav-item">
+            <a class="nav-link py-1 {% if t.key == tab %}active{% endif %}" href="?show={{ t.key }}#groups">{{ t.label }} ({{ t.count }})</a>
+        </li>
+    {% endfor %}
+</ul>
+
+{% for card in cards %}
+    {% with m=card.merge %}
+    <div class="card mb-3" id="group-{{ m.pk }}">
+        <div class="card-header d-flex flex-wrap align-items-center gap-2 py-2">
+            <span class="badge {% if m.found_by == 'exact' %}text-bg-success{% elif m.found_by == 'model' %}text-bg-secondary{% else %}text-bg-primary{% endif %}">{{ m.get_found_by_display }}</span>
+            <span class="small text-body-secondary">{{ m.reason }}</span>
+            <span class="ms-auto small text-body-secondary">#{{ m.pk }} &middot; {{ m.get_status_display }}{% if m.decided_by_username %} by {{ m.decided_by_username }}{% endif %}</span>
+        </div>
+        <div class="card-body py-2">
+            <form method="post" action="?show={{ tab }}">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="decide">
+                <input type="hidden" name="merge" value="{{ m.pk }}">
+                <table class="table table-sm mb-2">
+                    <thead><tr><th scope="col">Keep</th><th scope="col">Tag</th><th scope="col">Posts</th><th scope="col">Recent posts</th></tr></thead>
+                    <tbody>
+                    {% for row in card.rows %}
+                        <tr>
+                            <td><input class="form-check-input" type="radio" name="keeper" value="{{ row.wp_id }}" aria-label="Keep this tag"
+                                       {% if row.wp_id == m.keeper_wp_id %}checked{% endif %} {% if not row.tag %}disabled{% endif %}></td>
+                            <td>
+                                {% if row.tag %}
+                                    <a href="{% url 'ai_lab_dtraleigh:posts' %}?tag={{ row.tag.slug|urlencode }}">{{ row.tag.name }}</a>
+                                    <div class="small text-body-secondary">{{ row.tag.slug }}</div>
+                                {% else %}
+                                    <span class="text-body-secondary">#{{ row.wp_id }} (no longer in casa)</span>
+                                {% endif %}
+                            </td>
+                            <td class="small">{% if row.tag %}{{ row.tag.cached }}{% endif %}</td>
+                            <td class="small">{% for title in row.titles %}{{ title|truncatechars:70 }}{% if not forloop.last %}<br>{% endif %}{% endfor %}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+                {% if card.together %}
+                    <p class="small text-warning-emphasis mb-2">
+                        <i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>{{ card.together }} post(s) have more than one of these tags, so they may be related rather than duplicates.
+                    </p>
+                {% endif %}
+                {% if m.status == 'applied' or m.status == 'undone' %}
+                    <p class="small mb-0">{{ m.get_status_display }}: see the <a href="{% url 'ai_lab_dtraleigh:changes' %}">change log</a>.</p>
+                {% else %}
+                    <div class="row g-2 align-items-end">
+                        <div class="col-12 col-md-5">
+                            <label class="form-label small mb-0" for="final-{{ m.pk }}">Name of the tag you keep</label>
+                            <input class="form-control form-control-sm" id="final-{{ m.pk }}" name="final_name" value="{{ m.final_name }}" maxlength="200">
+                        </div>
+                        <div class="col-auto d-flex flex-wrap gap-1">
+                            {% if m.status == 'approved' %}
+                                <button class="btn btn-sm btn-primary" name="decision" value="merge">Save</button>
+                                <button class="btn btn-sm btn-outline-secondary" name="decision" value="reopen">Back to review</button>
+                            {% elif m.status == 'dismissed' %}
+                                <button class="btn btn-sm btn-outline-secondary" name="decision" value="reopen">Review again</button>
+                            {% else %}
+                                <button class="btn btn-sm btn-primary" name="decision" value="merge">Merge</button>
+                                <button class="btn btn-sm btn-outline-secondary" name="decision" value="dismiss">Not duplicates</button>
+                                {% if m.status != 'later' %}<button class="btn btn-sm btn-outline-secondary" name="decision" value="later">Later</button>{% endif %}
+                            {% endif %}
+                        </div>
+                    </div>
+                {% endif %}
+            </form>
+        </div>
+    </div>
+    {% endwith %}
+{% empty %}
+    <p class="text-body-secondary">None here.{% if tab == 'review' %} Click "Find candidates" after a sync.{% endif %}</p>
+{% endfor %}
+
+<div class="card mb-4" id="manual">
+    <div class="card-body py-2">
+        <form method="post" action="?show={{ tab }}" class="row g-2 align-items-end">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="manual_merge">
+            <div class="col-12 col-md-8">
+                <label class="form-label small mb-0" for="manual-names">Merge other tags: their names, separated by commas</label>
+                <input class="form-control form-control-sm" id="manual-names" name="names" list="dtr-tag-names" placeholder="Dix Park, Dorothea Dix">
+            </div>
+            <div class="col-auto"><button class="btn btn-sm btn-outline-primary">Add group</button></div>
+        </form>
+    </div>
+</div>
+
+{# ---------------------------------------------------------------- renames #}
+<h2 class="h5" id="renames">Renames</h2>
+<p class="small text-body-secondary">Lowercase names with a suggested capitalization, and the two district renames from the plan. Edit the names, tick the ones to change, then approve.</p>
+<form method="post" action="?show={{ tab }}">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="renames">
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead><tr><th scope="col"><span class="visually-hidden">Select</span></th><th scope="col">Now</th><th scope="col">New name</th><th scope="col">Posts</th><th scope="col">Why</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+            {% for r in renames %}
+                <tr>
+                    <td><input class="form-check-input" type="checkbox" name="selected" value="{{ r.merge.pk }}" aria-label="Select"></td>
+                    <td>{% if r.tag %}<a href="{% url 'ai_lab_dtraleigh:posts' %}?tag={{ r.tag.slug|urlencode }}">{{ r.tag.name }}</a>{% else %}<span class="text-body-secondary">gone</span>{% endif %}</td>
+                    <td><input class="form-control form-control-sm" name="name_{{ r.merge.pk }}" value="{{ r.merge.final_name }}" maxlength="200" aria-label="New name"></td>
+                    <td class="small">{{ r.tag.count }}</td>
+                    <td class="small">{{ r.merge.get_found_by_display }}</td>
+                    <td class="small">{% if r.merge.status == 'approved' %}<span class="badge text-bg-primary">Approved</span>{% else %}{{ r.merge.get_status_display }}{% endif %}</td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="6" class="text-body-secondary">None. Click "Find candidates" after a sync.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if renames %}
+    <div class="d-flex flex-wrap gap-1 mb-3">
+        <button class="btn btn-sm btn-primary" name="decision" value="approve">Approve ticked</button>
+        <button class="btn btn-sm btn-outline-secondary" name="decision" value="later">Later</button>
+        <button class="btn btn-sm btn-outline-secondary" name="decision" value="dismiss">Don't rename</button>
+        <button class="btn btn-sm btn-outline-secondary" name="decision" value="reopen">Back to review</button>
+    </div>
+    {% endif %}
+</form>
+<form method="post" action="?show={{ tab }}" class="row g-2 align-items-end mb-4">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="rename">
+    <div class="col-6 col-md-4">
+        <label class="form-label small mb-0" for="rename-tag">Rename another tag</label>
+        <input class="form-control form-control-sm" id="rename-tag" name="tag" list="dtr-tag-names" placeholder="Current name">
+    </div>
+    <div class="col-6 col-md-4">
+        <label class="form-label small mb-0" for="rename-new">New name</label>
+        <input class="form-control form-control-sm" id="rename-new" name="new_name" maxlength="200">
+    </div>
+    <div class="col-auto"><button class="btn btn-sm btn-outline-primary">Approve rename</button></div>
+</form>
+
+{# ---------------------------------------------------------------- categories #}
+<h2 class="h5" id="categories">Categories to turn into tags</h2>
+<p class="small text-body-secondary">
+    Each post in the category gets a tag of the same name, and the category is then deleted.
+    A post left with no category moves to the fallback, because WordPress needs at least one.
+</p>
+<form method="post" action="?show={{ tab }}">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="categories">
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead><tr><th scope="col"><span class="visually-hidden">Select</span></th><th scope="col">Category</th><th scope="col">Posts</th><th scope="col">Tag</th><th scope="col">Fallback category</th><th scope="col">Need the fallback</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+            {% for p in conversions %}
+                {% with c=p.conversion %}
+                <tr>
+                    <td><input class="form-check-input" type="checkbox" name="selected" value="{{ c.pk }}" aria-label="Select"
+                               {% if c.status == 'applied' or c.status == 'undone' %}disabled{% endif %}></td>
+                    <td>{{ c.category_name }}</td>
+                    <td class="small">{{ p.post_count }}</td>
+                    <td>
+                        <input class="form-control form-control-sm" name="tag_name_{{ c.pk }}" value="{{ c.tag_name }}" maxlength="200" aria-label="Tag name">
+                        <div class="small text-body-secondary">{% if p.tag %}joins the existing tag ({{ p.tag.count }} posts){% else %}a new tag{% endif %}</div>
+                    </td>
+                    <td>
+                        <select class="form-select form-select-sm" name="fallback_{{ c.pk }}" aria-label="Fallback category">
+                            <option value="">Choose</option>
+                            {% for f in fallback_choices %}<option value="{{ f.wp_id }}" {% if f.wp_id == c.fallback_wp_id %}selected{% endif %}>{{ f.name }}</option>{% endfor %}
+                        </select>
+                    </td>
+                    <td class="small">{{ p.fallback_count }}</td>
+                    <td class="small">
+                        {% if c.status == 'approved' %}<span class="badge text-bg-primary">Approved</span>{% else %}{{ c.get_status_display }}{% endif %}
+                        {% for problem in p.problems %}<div class="text-danger">{{ problem }}</div>{% endfor %}
+                    </td>
+                </tr>
+                {% endwith %}
+            {% empty %}
+                <tr><td colspan="7" class="text-body-secondary">None. Click "Find candidates" after a sync.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if conversions %}
+    <div class="d-flex flex-wrap gap-1 mb-3">
+        <button class="btn btn-sm btn-primary" name="decision" value="approve">Approve ticked</button>
+        <button class="btn btn-sm btn-outline-secondary" name="decision" value="dismiss">Keep as categories</button>
+        <button class="btn btn-sm btn-outline-secondary" name="decision" value="reopen">Back to review</button>
+    </div>
+    {% endif %}
+</form>
+
+<datalist id="dtr-tag-names">{% for name in all_tags %}<option value="{{ name }}">{% endfor %}</datalist>
+{% endblock %}

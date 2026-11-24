@@ -5,11 +5,12 @@ Run one class at a time, for example:
 """
 import base64
 import copy
+import io
 import json
 import math
 import os
 import re
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -21,7 +22,17 @@ from django.test import RequestFactory, SimpleTestCase, TestCase, override_setti
 from django.urls import reverse
 from django.utils import timezone
 
-from ai_lab_dtraleigh.models import MissingCredentials, Site, WPCategory, WPPost, WPTag
+from types import SimpleNamespace
+
+from ai_lab_dtraleigh.models import (
+    CategoryConversion, Change, ChangeBatch, MissingCredentials, Site, TagMerge, TagRule, WPCategory, WPPost,
+    WPTag,
+)
+from ai_lab_dtraleigh.tagging import duplicates
+from ai_lab_dtraleigh.tagging.apply import BatchError, plan_undo, run_batch, run_to_end
+from ai_lab_dtraleigh.tagging.merge import (
+    PlanError, find_candidates, merge_signature, preview_conversion, preview_merge, queue_batches, wp_slugify,
+)
 from ai_lab_dtraleigh.tagging.text import html_to_text
 from ai_lab_dtraleigh.wordpress import checks
 from ai_lab_dtraleigh.wordpress.client import (
@@ -98,7 +109,7 @@ def make_client(responder, *, base_url='https://wp.example', sleep=None, min_int
 
 
 class FakeWordPress:
-    """A tiny WordPress: list, read and write endpoints for tags, categories and posts."""
+    """A tiny WordPress: list, read and write endpoints for posts, tags and categories."""
 
     def __init__(self):
         self.tags = {}
@@ -109,15 +120,17 @@ class FakeWordPress:
         self.hidden_from_listing = set()   # post IDs left out of listings without include=
         self.hidden_tags = set()           # tag IDs left out of listings without include=
         self.mangle_content = False        # simulate kses stripping iframes on a tag update
+        self.fail_writes = 0               # answer this many writes with a 500
         self.next_id = 5000
+        self.ticks = 0
 
     def add_tag(self, wp_id, name, *, slug=None, count=0, description=''):
         self.tags[wp_id] = {'id': wp_id, 'name': name, 'slug': slug or re.sub(r'\W+', '-', name.lower()),
                             'description': description, 'count': count}
 
-    def add_category(self, wp_id, name, *, parent=0):
-        self.categories[wp_id] = {'id': wp_id, 'name': name, 'slug': name.lower(), 'description': '',
-                                  'parent': parent, 'count': 0}
+    def add_category(self, wp_id, name, *, parent=0, description=''):
+        self.categories[wp_id] = {'id': wp_id, 'name': name, 'slug': re.sub(r'\W+', '-', name.lower()),
+                                  'description': description, 'parent': parent, 'count': 0}
 
     def add_post(self, wp_id, *, title='Post', status='publish', tags=(), categories=(1,),
                  content='<p>Hello</p>', modified='2026-01-01T00:00:00', date='2025-06-01T12:00:00'):
@@ -127,6 +140,10 @@ class FakeWordPress:
             'categories': list(categories), 'tags': list(tags), 'content': {'raw': content},
         }
 
+    def names(self, post_id, taxonomy='tags'):
+        store = self.tags if taxonomy == 'tags' else self.categories
+        return sorted(store[i]['name'] for i in self.posts[post_id][taxonomy])
+
     def _page(self, items, params):
         items = sorted(items, key=lambda i: i['id'])
         per_page, page = int(params.get('per_page', 10)), int(params.get('page', 1))
@@ -135,57 +152,90 @@ class FakeWordPress:
         chunk = items[(page - 1) * per_page: page * per_page]
         return 200, copy.deepcopy(chunk), {'X-WP-Total': str(total), 'X-WP-TotalPages': str(pages)}
 
-    def _list(self, items, params, hidden):
+    def _list(self, kind, params):
+        items = list({'posts': self.posts, 'tags': self.tags, 'categories': self.categories}[kind].values())
+        hidden = {'posts': self.hidden_from_listing, 'tags': self.hidden_tags}.get(kind, set())
         if 'include' in params:
             wanted = {int(i) for i in params['include'].split(',')}
             items = [i for i in items if i['id'] in wanted]
         else:
             items = [i for i in items if i['id'] not in hidden]
-        if 'status' in params:
-            items = [i for i in items if i['status'] in params['status'].split(',')]
-        if params.get('tags_exclude'):
-            excluded = {int(i) for i in params['tags_exclude'].split(',')}
-            items = [i for i in items if not excluded & set(i['tags'])]
-        if 'search' in params:
-            items = [i for i in items if params['search'] in i['content']['raw']]
+        if kind == 'posts':
+            if 'status' in params:
+                items = [i for i in items if i['status'] in params['status'].split(',')]
+            if params.get('tags_exclude'):
+                excluded = {int(i) for i in params['tags_exclude'].split(',')}
+                items = [i for i in items if not excluded & set(i['tags'])]
+            for taxonomy in ('tags', 'categories'):
+                if params.get(taxonomy):
+                    items = [i for i in items if int(params[taxonomy]) in i[taxonomy]]
+            if 'search' in params:
+                items = [i for i in items if params['search'] in i['content']['raw']]
         return self._page(items, params)
+
+    def _create(self, kind, body):
+        store = self.tags if kind == 'tags' else self.categories
+        for term in store.values():
+            if term['name'].lower() == body['name'].lower():
+                return 400, {'code': 'term_exists', 'message': 'A term with the name provided already exists.',
+                             'data': {'status': 400, 'term_id': term['id']}}
+        self.next_id += 1
+        if kind == 'tags':
+            self.add_tag(self.next_id, body['name'], slug=body.get('slug'), description=body.get('description', ''))
+        else:
+            self.add_category(self.next_id, body['name'], parent=body.get('parent', 0),
+                              description=body.get('description', ''))
+            if body.get('slug'):
+                self.categories[self.next_id]['slug'] = body['slug']
+        return 201, copy.deepcopy(store[self.next_id])
 
     def __call__(self, request):
         method, path, params, body = parse(request)
         self.requests.append((method, path, params))
         if method != 'GET':
             self.writes.append((method, path, params, body))
+            if self.fail_writes:
+                self.fail_writes -= 1
+                return 500, {'code': 'internal_server_error', 'message': 'Boom.', 'data': {'status': 500}}
 
-        if method == 'GET' and path == '/wp/v2/tags':
-            return self._list(list(self.tags.values()), params, self.hidden_tags)
-        if method == 'GET' and path == '/wp/v2/categories':
-            return self._list(list(self.categories.values()), params, set())
-        if method == 'GET' and path == '/wp/v2/posts':
-            return self._list(list(self.posts.values()), params, self.hidden_from_listing)
+        match = re.fullmatch(r'/wp/v2/(posts|tags|categories)(?:/(\d+))?', path)
+        if not match:
+            return 404, {'code': 'rest_no_route', 'message': 'No route.', 'data': {'status': 404}}
+        kind, item_id = match.group(1), match.group(2)
+        store = {'posts': self.posts, 'tags': self.tags, 'categories': self.categories}[kind]
+        if item_id is None:
+            if method == 'GET':
+                return self._list(kind, params)
+            if method == 'POST' and kind != 'posts':
+                return self._create(kind, body)
+            return 404, {'code': 'rest_no_route', 'message': 'No route.', 'data': {'status': 404}}
 
-        match = re.fullmatch(r'/wp/v2/(posts|tags)/(\d+)', path)
-        store = (self.posts if match.group(1) == 'posts' else self.tags) if match else None
-        item = store.get(int(match.group(2))) if match else None
-        if match and item is None:
-            return 404, {'code': f'rest_{"post_invalid_id" if store is self.posts else "term_invalid"}',
+        item = store.get(int(item_id))
+        if item is None:
+            return 404, {'code': 'rest_post_invalid_id' if kind == 'posts' else 'rest_term_invalid',
                          'message': 'Invalid ID.', 'data': {'status': 404}}
-        if method == 'GET' and match:
+        if method == 'GET':
             return 200, copy.deepcopy(item)
-        if method == 'POST' and path == '/wp/v2/tags':
-            for tag in self.tags.values():
-                if tag['name'] == body['name']:
-                    return 400, {'code': 'term_exists', 'message': 'A term with the name provided already exists.',
-                                 'data': {'status': 400, 'term_id': tag['id']}}
-            self.next_id += 1
-            self.add_tag(self.next_id, body['name'])
-            return 201, copy.deepcopy(self.tags[self.next_id])
-        if method == 'POST' and match and store is self.posts:
-            item['tags'] = sorted(set(body.get('tags', item['tags'])))
+        if method == 'POST' and kind == 'posts':
+            for field in ('tags', 'categories'):
+                if field in body:
+                    item[field] = sorted(set(body[field]))
             if self.mangle_content:
                 item['content']['raw'] = re.sub(r'<iframe.*?</iframe>', '', item['content']['raw'])
-            return 200, {'id': item['id'], 'tags': item['tags'], 'modified_gmt': '2026-11-24T00:00:00'}
-        if method == 'DELETE' and match and store is self.tags:
-            del self.tags[item['id']]
+            self.ticks += 1
+            item['modified_gmt'] = f'2026-11-24T{self.ticks // 3600:02d}:{self.ticks // 60 % 60:02d}:{self.ticks % 60:02d}'
+            return 200, {'id': item['id'], 'tags': item['tags'], 'categories': item['categories'],
+                         'modified_gmt': item['modified_gmt']}
+        if method == 'POST':
+            for field in ('name', 'slug', 'description'):
+                if field in body:
+                    item[field] = body[field]
+            return 200, copy.deepcopy(item)
+        if method == 'DELETE':
+            del store[item['id']]
+            for post in self.posts.values():
+                if item['id'] in post.get(kind, []):
+                    post[kind].remove(item['id'])
             return 200, {'deleted': True, 'previous': item}
         return 404, {'code': 'rest_no_route', 'message': 'No route.', 'data': {'status': 404}}
 
@@ -793,3 +843,528 @@ class ViewTests(TestCase):
         with mock.patch('ai_lab_dtraleigh.views.sync_site', side_effect=MissingCredentials('Set DTR_DEV_WP_USER')):
             response = self.client.post(reverse('ai_lab_dtraleigh:sync'), follow=True)
         self.assertContains(response, 'Set DTR_DEV_WP_USER')
+
+
+# -- Phase 2: finding duplicates ----------------------------------------------------
+
+def fake_tag(wp_id, name, count=1):
+    return SimpleNamespace(wp_id=wp_id, name=name, count=count)
+
+
+class DuplicateFinderTests(SimpleTestCase):
+    def test_normalization_matches_the_plans_examples(self):
+        for a, b in [('capital blvd', 'capital boulevard'), ('Acorn', 'The Acorn'), ('Char Grill', 'Char-Grill'),
+                     ('Greenway', 'greenways'), ('link apartment', 'Link Apartments'), ('Meetup', 'Meetups'),
+                     ('rockford', 'The Rockford'), ("King's", 'Kings'), ('Oldham & Worth', 'Oldham and Worth'),
+                     ("St. Mary's Street", "St Mary's St")]:
+            with self.subTest(a=a, b=b):
+                self.assertEqual(duplicates.normalize(a), duplicates.normalize(b))
+        for a, b in [('301 Hillsborough', '320 Hillsborough'), ('Canes', 'Cranes'), ('The', 'Theater')]:
+            with self.subTest(a=a, b=b):
+                self.assertNotEqual(duplicates.normalize(a), duplicates.normalize(b))
+
+    def test_exact_groups(self):
+        tags = [fake_tag(1, 'Mural'), fake_tag(2, 'Murals'), fake_tag(3, 'Transit'), fake_tag(4, 'The Diner'),
+                fake_tag(5, 'Diner')]
+        groups = [[t.wp_id for t in g] for g in duplicates.find_exact_groups(tags)]
+        self.assertCountEqual(groups, [[1, 2], [4, 5]])
+
+    def test_typo_groups_skip_street_numbers_and_short_names(self):
+        tags = [fake_tag(1, 'Citrix'), fake_tag(2, 'ctrix'), fake_tag(3, 'Smokey Hollow'), fake_tag(4, 'Smoky Hollow'),
+                fake_tag(5, 'Bike Raleigh'), fake_tag(6, 'BikeRaleigh'), fake_tag(7, '301 Hillsborough'),
+                fake_tag(8, '320 Hillsborough'), fake_tag(9, 'Bus'), fake_tag(10, 'Bar'), fake_tag(11, 'Union Station')]
+        groups = [[t.wp_id for t in g] for g in duplicates.find_typo_groups(tags)]
+        self.assertCountEqual(groups, [[1, 2], [3, 4], [5, 6]])
+
+    def test_title_case(self):
+        self.assertEqual(duplicates.title_case('capital blvd'), 'Capital Blvd')
+        self.assertEqual(duplicates.title_case("natty greene's"), "Natty Greene's")
+        self.assertEqual(duplicates.title_case('bars and the city'), 'Bars and the City')
+        self.assertEqual(duplicates.title_case('char-grill'), 'Char-Grill')
+
+    def test_keeper_is_the_tag_with_most_posts(self):
+        tags = [fake_tag(1, 'a', 2), fake_tag(2, 'b', 9), fake_tag(3, 'c', 9)]
+        self.assertEqual(duplicates.best_keeper(tags).wp_id, 2)
+
+    def test_slugs_match_wordpress(self):
+        self.assertEqual(wp_slugify('Capital Boulevard'), 'capital-boulevard')
+        self.assertEqual(wp_slugify('Transit/Transportation'), 'transit-transportation')
+        self.assertEqual(wp_slugify("St. Mary's Street"), 'st-marys-street')
+        self.assertEqual(wp_slugify('Seaboard + Person Street District'), 'seaboard-person-street-district')
+        self.assertEqual(wp_slugify('Café Luna'), 'cafe-luna')
+
+    def test_model_hints(self):
+        calls = []
+
+        def complete(messages, model=None, options=None, format=None):
+            calls.append({'model': model, 'format': format, 'options': options, 'prompt': messages[0]['content']})
+            return json.dumps({'groups': [
+                {'tags': ['RUS Bus', 'Raleigh Union Station Bus Facility'], 'reason': 'Same facility.'},
+                {'tags': ['Dix Park', 'Not a tag'], 'reason': 'Only one of these exists.'},
+            ]})
+
+        tags = [fake_tag(1, 'RUS Bus'), fake_tag(2, 'Raleigh Union Station Bus Facility'), fake_tag(3, 'Dix Park')]
+        with override_settings(DTR_TAGGER_MODEL='test-model'):
+            hints = duplicates.find_model_hints(tags, complete=complete)
+        self.assertEqual([([t.wp_id for t in g], reason) for g, reason in hints], [([1, 2], 'Same facility.')])
+        self.assertEqual((calls[0]['model'], calls[0]['format'], calls[0]['options']),
+                         ('test-model', duplicates.HINT_SCHEMA, {'temperature': 0}))
+        self.assertIn('RUS Bus (1)', calls[0]['prompt'])
+
+    def test_a_reply_that_is_not_json_gives_no_hints(self):
+        self.assertEqual(duplicates.find_model_hints([fake_tag(1, 'A')], complete=lambda *a, **k: 'Sorry.'), [])
+
+
+class CompleteChatFormatTests(SimpleTestCase):
+    def test_format_is_sent_only_when_given(self):
+        from ai_lab_chatbot.mycroft import client as mycroft
+        ollama = mock.Mock()
+        ollama.chat.return_value = SimpleNamespace(message=SimpleNamespace(content=' {"groups": []} '))
+        with mock.patch.object(mycroft, '_client', return_value=ollama), mock.patch.object(mycroft, 'log_ps'):
+            reply = mycroft.complete_chat([{'role': 'user', 'content': 'x'}], format={'type': 'object'})
+            self.assertEqual(reply, '{"groups": []}')
+            self.assertEqual(ollama.chat.call_args.kwargs['format'], {'type': 'object'})
+            mycroft.complete_chat([{'role': 'user', 'content': 'x'}])
+            self.assertNotIn('format', ollama.chat.call_args.kwargs)
+
+
+class FindCandidatesTests(TestCase):
+    databases = DBS
+
+    def setUp(self):
+        self.site = Site.objects.get(key='dev')
+        for wp_id, name, count in [(1, 'capital blvd', 1), (2, 'capital boulevard', 22), (3, 'Citrix', 3),
+                                   (4, 'ctrix', 1), (5, 'survey', 1), (6, 'Government District', 8),
+                                   (7, 'Glenwood South', 23), (8, 'Transit', 5)]:
+            WPTag.objects.create(site=self.site, wp_id=wp_id, name=name, slug=wp_slugify(name), count=count)
+        for wp_id, name in [(13, 'Restaurants'), (307, 'Downtown Culture'), (6, 'News'), (453, 'Data'),
+                            (11, 'Planning DT Raleigh')]:
+            WPCategory.objects.create(site=self.site, wp_id=wp_id, name=name, slug=wp_slugify(name))
+
+    def test_finds_each_kind(self):
+        self.assertEqual(find_candidates(self.site),
+                         {'exact': 1, 'typo': 1, 'case': 1, 'rename': 2, 'category': 2})
+        merge = TagMerge.objects.get(site=self.site, found_by=TagMerge.EXACT)
+        self.assertEqual((merge.tag_wp_ids, merge.keeper_wp_id, merge.final_name), ([1, 2], 2, 'Capital Boulevard'))
+        self.assertEqual(TagMerge.objects.get(site=self.site, found_by=TagMerge.CASE).final_name, 'Survey')
+        self.assertEqual(sorted(TagMerge.objects.filter(site=self.site, found_by=TagMerge.RENAME)
+                                .values_list('final_name', flat=True)),
+                         ['Capital District', 'Glenwood South District'])
+        restaurants = CategoryConversion.objects.get(site=self.site, category_name='Restaurants')
+        self.assertEqual((restaurants.tag_name, restaurants.fallback_wp_id), ('Restaurants', 307))
+
+    def test_finding_again_adds_nothing_and_decisions_stick(self):
+        find_candidates(self.site)
+        self.assertEqual(sum(find_candidates(self.site).values()), 0)
+        TagMerge.objects.filter(site=self.site, found_by=TagMerge.TYPO).update(status=TagMerge.DISMISSED)
+        found = find_candidates(self.site)
+        self.assertEqual(found['typo'], 0)
+        self.assertEqual(TagMerge.objects.get(site=self.site, found_by=TagMerge.TYPO).status, TagMerge.DISMISSED)
+        # Once Citrix/ctrix are "not duplicates", the lowercase "ctrix" gets a capitalization proposal of its own.
+        self.assertEqual(found['case'], 1)
+
+    def test_model_hints_are_added(self):
+        def complete(messages, **kwargs):
+            return json.dumps({'groups': [{'tags': ['Government District', 'Capital District'], 'reason': 'x'},
+                                          {'tags': ['Transit', 'survey'], 'reason': 'Same?'}]})
+        found = find_candidates(self.site, model_hints=True, complete=complete)
+        self.assertEqual(found['model'], 1)
+        self.assertEqual(TagMerge.objects.get(site=self.site, found_by=TagMerge.MODEL).tag_wp_ids, [5, 8])
+
+
+# -- Phase 2: merges, renames, categories and undo, against the fake WordPress ----------
+
+@override_settings(DTR_WP_WRITES_ENABLED=True)
+class CleanupTestCase(TestCase):
+    databases = DBS
+
+    def setUp(self):
+        self.site = Site.objects.get(key='dev')
+        wp = self.wp = FakeWordPress()
+        wp.add_tag(10, 'capital boulevard', description='The road')
+        wp.add_tag(11, 'capital blvd')
+        wp.add_tag(12, 'Transit')
+        wp.add_tag(13, 'Union Station')
+        wp.add_category(1, 'News')
+        wp.add_category(2, 'Restaurants', description='Places to eat')
+        wp.add_category(3, 'Downtown Culture')
+        wp.add_post(101, title='Widening', tags=[10, 12], categories=[1])
+        wp.add_post(102, title='Lunch', tags=[10], categories=[2], content='<p>Map</p><iframe src="m"></iframe>')
+        wp.add_post(103, title='Traffic', tags=[11], categories=[2, 1])
+        wp.add_post(104, title='Both', tags=[10, 11], categories=[1])
+        wp.add_post(105, title='Station', tags=[13], categories=[3])
+        self.wpc, _ = make_client(wp)
+        sync_site(self.site, client=self.wpc)
+        wp.requests.clear()
+        wp.writes.clear()
+
+    def snapshot(self):
+        return {pid: (self.wp.names(pid), self.wp.names(pid, 'categories'), post['content']['raw'])
+                for pid, post in self.wp.posts.items()}
+
+    def approve_merge(self, ids, keeper, final):
+        return TagMerge.objects.create(site=self.site, found_by=TagMerge.EXACT, status=TagMerge.APPROVED,
+                                       tag_wp_ids=sorted(ids), signature=merge_signature(ids),
+                                       keeper_wp_id=keeper, final_name=final)
+
+    def approve_conversion(self, tag_name='Restaurants', fallback=3):
+        return CategoryConversion.objects.create(site=self.site, category_wp_id=2, category_name='Restaurants',
+                                                 tag_name=tag_name, fallback_wp_id=fallback,
+                                                 status=CategoryConversion.APPROVED)
+
+    def run_items(self, *, merges=(), conversions=(), dry_run=False):
+        batches = queue_batches(self.site, merges=merges, conversions=conversions, dry_run=dry_run)
+        for batch in batches:
+            run_to_end(batch, self.wpc)
+        return batches
+
+    def undo(self, batch):
+        return run_to_end(plan_undo(batch, dry_run=False), self.wpc)
+
+
+class MergeTests(CleanupTestCase):
+    def test_plan_moves_posts_then_deletes_then_renames(self):
+        from ai_lab_dtraleigh.tagging.merge import plan_batch
+        batch, = queue_batches(self.site, merges=[self.approve_merge([10, 11], 11, 'Capital Boulevard')])
+        plan_batch(batch)
+        self.assertEqual([(c.change_type, c.wp_id) for c in batch.changes.order_by('seq')],
+                         [('post_terms', 101), ('post_terms', 102), ('post_terms', 104),
+                          ('tag_delete', 10), ('tag_rename', 11)])
+        self.assertEqual(batch.changes.get(change_type=Change.TAG_RENAME).intent,
+                         {'name': 'Capital Boulevard', 'slug': 'capital-boulevard'})
+
+    def test_merge(self):
+        merge = self.approve_merge([10, 11], 11, 'Capital Boulevard')
+        batch, = self.run_items(merges=[merge])
+        self.assertEqual(batch.status, ChangeBatch.DONE, batch.error)
+        self.assertEqual({pid: self.wp.names(pid) for pid in (101, 102, 103, 104)},
+                         {101: ['Capital Boulevard', 'Transit'], 102: ['Capital Boulevard'],
+                          103: ['Capital Boulevard'], 104: ['Capital Boulevard']})
+        self.assertNotIn(10, self.wp.tags)
+        self.assertEqual(self.wp.tags[11]['slug'], 'capital-boulevard')
+        # casa's copy follows along without a sync.
+        self.assertFalse(WPTag.objects.filter(site=self.site, wp_id=10).exists())
+        self.assertEqual(WPTag.objects.get(site=self.site, wp_id=11).name, 'Capital Boulevard')
+        self.assertEqual(sorted(WPPost.objects.get(site=self.site, wp_id=101).tags.values_list('wp_id', flat=True)),
+                         [11, 12])
+        merge.refresh_from_db()
+        self.assertEqual(merge.status, TagMerge.APPLIED)
+        # "capital boulevard" differs from the final name only in case, so only the old keeper name gets an alias.
+        self.assertEqual([(r.phrase, r.target_wp_id) for r in TagRule.objects.filter(site=self.site)],
+                         [('capital blvd', 11)])
+
+    def test_changes_made_in_wordpress_meanwhile_are_kept(self):
+        from ai_lab_dtraleigh.tagging.merge import plan_batch
+        batch, = queue_batches(self.site, merges=[self.approve_merge([10, 11], 11, 'capital blvd')], dry_run=False)
+        plan_batch(batch)
+        self.wp.posts[101]['tags'].append(13)   # someone adds a tag in WordPress...
+        self.wp.posts[105]['tags'].append(10)   # ...and puts the old tag on another post
+        run_to_end(batch, self.wpc)
+        self.assertEqual(batch.status, ChangeBatch.DONE, batch.error)
+        self.assertEqual(self.wp.names(101), ['Transit', 'Union Station', 'capital blvd'])
+        self.assertEqual(self.wp.names(105), ['Union Station', 'capital blvd'])
+        self.assertIn('still had', batch.changes.get(wp_id=105).label)
+
+    def test_undo_restores_tags_slugs_and_posts(self):
+        before = self.snapshot()
+        terms = {t['name']: (t['slug'], t['description']) for t in self.wp.tags.values()}
+        merge = self.approve_merge([10, 11], 11, 'Capital Boulevard')
+        batch, = self.run_items(merges=[merge])
+        undo = self.undo(batch)
+        self.assertEqual(undo.status, ChangeBatch.DONE, undo.error)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual({t['name']: (t['slug'], t['description']) for t in self.wp.tags.values()}, terms)
+        recreated = undo.remap['tags:10']
+        self.assertNotEqual(recreated, 10)
+        self.assertTrue(WPTag.objects.filter(site=self.site, wp_id=recreated, name='capital boulevard').exists())
+        self.assertFalse(TagRule.objects.filter(site=self.site).exists())
+        batch.refresh_from_db()
+        merge.refresh_from_db()
+        self.assertIsNotNone(batch.undone_at)
+        self.assertEqual(merge.status, TagMerge.UNDONE)
+        with self.assertRaises(BatchError):
+            plan_undo(batch, dry_run=False)
+
+    def test_dry_run_sends_nothing_and_changes_nothing_in_casa(self):
+        merge = self.approve_merge([10, 11], 11, 'Capital Boulevard')
+        before = self.snapshot()
+        batch, = self.run_items(merges=[merge], dry_run=True)
+        self.assertEqual(batch.status, ChangeBatch.DONE, batch.error)
+        self.assertEqual(self.wp.writes, [])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(batch.changes.filter(status=Change.DONE).count(), 5)
+        self.assertTrue(WPTag.objects.filter(site=self.site, wp_id=10).exists())
+        merge.refresh_from_db()
+        self.assertEqual(merge.status, TagMerge.APPROVED)
+        self.assertFalse(TagRule.objects.exists())
+        with self.assertRaises(BatchError):
+            plan_undo(batch)
+
+    @override_settings(DTR_WP_WRITES_ENABLED=False)
+    def test_kill_switch_blocks_a_real_batch(self):
+        batch, = queue_batches(self.site, merges=[self.approve_merge([10, 11], 11, 'capital blvd')], dry_run=False)
+        with self.assertRaises(BatchError):
+            run_batch(batch, self.wpc)
+        self.assertEqual(self.wp.requests, [])
+
+    def test_posts_already_as_planned_are_skipped(self):
+        from ai_lab_dtraleigh.tagging.merge import plan_batch
+        batch, = queue_batches(self.site, merges=[self.approve_merge([10, 11], 11, 'capital blvd')], dry_run=False)
+        plan_batch(batch)
+        self.wp.posts[102]['tags'] = [11]   # fixed by hand in the meantime
+        run_to_end(batch, self.wpc)
+        self.assertEqual(batch.changes.get(wp_id=102).status, Change.SKIPPED)
+        self.assertFalse(any(path == '/wp/v2/posts/102' for _, path, _, _ in self.wp.writes))
+
+    def test_a_failed_write_stops_the_batch_and_it_resumes(self):
+        batch, = queue_batches(self.site, merges=[self.approve_merge([10, 11], 11, 'capital blvd')], dry_run=False)
+        self.wp.fail_writes = 1
+        run_to_end(batch, self.wpc)
+        self.assertEqual(batch.status, ChangeBatch.FAILED)
+        self.assertIn('Boom', batch.error)
+        self.assertEqual(batch.changes.filter(status=Change.PENDING).count(), 4)
+        run_to_end(batch, self.wpc)
+        self.assertEqual(batch.status, ChangeBatch.DONE, batch.error)
+        self.assertNotIn(10, self.wp.tags)
+
+    def test_a_running_batch_cannot_be_run_twice(self):
+        batch, = queue_batches(self.site, merges=[self.approve_merge([10, 11], 11, 'capital blvd')], dry_run=True)
+        ChangeBatch.objects.filter(pk=batch.pk).update(locked_until=timezone.now() + timedelta(seconds=60))
+        with self.assertRaisesMessage(BatchError, 'already running'):
+            run_batch(batch, self.wpc)
+
+    def test_rename(self):
+        merge = TagMerge.objects.create(site=self.site, found_by=TagMerge.RENAME, status=TagMerge.APPROVED,
+                                        tag_wp_ids=[13], signature='rename:13', keeper_wp_id=13,
+                                        final_name='Union Station District')
+        batch, = self.run_items(merges=[merge])
+        self.assertEqual(batch.kind, ChangeBatch.RENAME)
+        self.assertEqual((self.wp.tags[13]['name'], self.wp.tags[13]['slug']),
+                         ('Union Station District', 'union-station-district'))
+        self.assertEqual(TagRule.objects.get(site=self.site).phrase, 'Union Station')
+
+    def test_capitalization_keeps_the_slug(self):
+        merge = TagMerge.objects.create(site=self.site, found_by=TagMerge.CASE, status=TagMerge.APPROVED,
+                                        tag_wp_ids=[11], signature='rename:11', keeper_wp_id=11,
+                                        final_name='Capital Blvd')
+        self.run_items(merges=[merge])
+        self.assertEqual((self.wp.tags[11]['name'], self.wp.tags[11]['slug']), ('Capital Blvd', 'capital-blvd'))
+        self.assertEqual([w[3] for w in self.wp.writes if w[1] == '/wp/v2/tags/11'], [{'name': 'Capital Blvd'}])
+        self.assertFalse(TagRule.objects.exists())
+
+    def test_problems_stop_planning(self):
+        merge = self.approve_merge([10, 11], 11, 'Transit')   # another tag's name
+        self.assertIn('already has this name', ' '.join(preview_merge(merge).problems))
+        batch, = queue_batches(self.site, merges=[merge], dry_run=True)
+        run_to_end(batch, self.wpc)
+        self.assertEqual(batch.status, ChangeBatch.FAILED)
+        self.assertEqual(self.wp.requests, [])
+
+
+class CategoryConversionTests(CleanupTestCase):
+    def test_preview(self):
+        p = preview_conversion(self.approve_conversion())
+        self.assertEqual((p.post_count, p.fallback_count, p.tag, p.ok), (2, 1, None, True))
+        no_fallback = CategoryConversion(site=self.site, category_wp_id=2, category_name='Restaurants',
+                                         tag_name='Restaurants')
+        self.assertIn('Choose', ' '.join(preview_conversion(no_fallback).problems))
+
+    def test_convert_to_a_new_tag(self):
+        batch, = self.run_items(conversions=[self.approve_conversion()])
+        self.assertEqual(batch.status, ChangeBatch.DONE, batch.error)
+        self.assertNotIn(2, self.wp.categories)
+        self.assertEqual(self.wp.names(102), ['Restaurants', 'capital boulevard'])
+        self.assertEqual(self.wp.names(102, 'categories'), ['Downtown Culture'])   # its only category was converted
+        self.assertEqual(self.wp.names(103, 'categories'), ['News'])
+        self.assertIn('Restaurants', self.wp.names(103))
+        self.assertTrue(all(post['categories'] for post in self.wp.posts.values()))
+        self.assertFalse(WPCategory.objects.filter(site=self.site, wp_id=2).exists())
+        self.assertTrue(WPTag.objects.filter(site=self.site, name='Restaurants').exists())
+
+    def test_undo_restores_the_category_and_removes_the_new_tag(self):
+        before = self.snapshot()
+        batch, = self.run_items(conversions=[self.approve_conversion()])
+        new_tag = batch.remap['tags:-1']
+        undo = self.undo(batch)
+        self.assertEqual(undo.status, ChangeBatch.DONE, undo.error)
+        self.assertEqual(self.snapshot(), before)
+        restored = self.wp.categories[undo.remap['categories:2']]
+        self.assertEqual((restored['name'], restored['slug'], restored['description']),
+                         ('Restaurants', 'restaurants', 'Places to eat'))
+        self.assertNotIn(new_tag, self.wp.tags)
+
+    def test_joining_an_existing_tag_and_undo_keeps_that_tag(self):
+        self.wp.add_tag(14, 'Restaurants')
+        self.wp.posts[105]['tags'].append(14)
+        sync_site(self.site, client=self.wpc, full=True)
+        before = self.snapshot()
+        batch, = self.run_items(conversions=[self.approve_conversion()])
+        self.assertFalse(batch.changes.filter(change_type=Change.TAG_CREATE).exists())
+        self.assertEqual(self.wp.names(102), ['Restaurants', 'capital boulevard'])
+        undo = self.undo(batch)
+        self.assertEqual(undo.status, ChangeBatch.DONE, undo.error)
+        self.assertIn(14, self.wp.tags)
+        self.assertEqual(self.snapshot(), before)
+
+
+class WriteTestLogTests(TestCase):
+    databases = DBS
+
+    @override_settings(DTR_WP_WRITES_ENABLED=True)
+    def test_write_test_goes_through_the_change_log(self):
+        wp = FakeWordPress()
+        wp.add_tag(1, 'Transit')
+        wp.add_post(11184, title='Embeds', tags=[1], content='<p>Map</p><iframe src="m"></iframe>')
+        client, _ = make_client(wp)
+        site = Site.objects.get(key='dev')
+        sync_site(site, client=client)
+        results = checks.run_write_test(client, site)
+        self.assertEqual([c.name for c in results if c.ok is False], [])
+        merge_batch = ChangeBatch.objects.get(site=site, kind=ChangeBatch.WRITE_TEST)
+        self.assertEqual(merge_batch.status, ChangeBatch.DONE)
+        self.assertIsNotNone(merge_batch.undone_at)
+        self.assertEqual(ChangeBatch.objects.get(undo_of=merge_batch).status, ChangeBatch.DONE)
+        self.assertEqual(wp.posts[11184]['tags'], [1])
+        self.assertEqual([t['name'] for t in wp.tags.values()], ['Transit'])
+        self.assertEqual(sorted(WPTag.objects.filter(site=site).values_list('name', flat=True)), ['Transit'])
+        self.assertFalse(TagRule.objects.exists())
+
+
+class SetPostTermsTests(SimpleTestCase):
+    def test_tags_and_categories_go_in_one_request(self):
+        client, transport = make_client(lambda request: (200, {'id': 9, 'tags': [1], 'categories': [3]}))
+        with override_settings(DTR_WP_WRITES_ENABLED=True):
+            client.set_post_terms(9, tags=[1], categories=[3], dry_run=False)
+        _, _, params, body = parse(transport.sent[0])
+        self.assertEqual((len(transport.sent), body, params['_fields']),
+                         (1, {'tags': [1], 'categories': [3]}, 'id,tags,categories,modified_gmt'))
+
+
+# -- Phase 2: pages and commands ---------------------------------------------------
+
+@override_settings(DTR_WP_WRITES_ENABLED=False)
+class CleanupViewTests(CleanupTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(get_user_model().objects.create_user('staff', is_staff=True))
+        patcher = mock.patch('ai_lab_dtraleigh.views_cleanup.WordPressClient.for_site', return_value=self.wpc)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_pages_need_staff(self):
+        self.client.force_login(get_user_model().objects.create_user('someone'))
+        for name in ('cleanup', 'apply', 'changes'):
+            self.assertEqual(self.client.get(reverse(f'ai_lab_dtraleigh:{name}')).status_code, 403)
+
+    def test_find_and_decide(self):
+        url = reverse('ai_lab_dtraleigh:cleanup')
+        self.client.post(url, {'action': 'find'})
+        merge = TagMerge.objects.get(site=self.site, found_by=TagMerge.EXACT)
+        self.assertContains(self.client.get(url), 'capital boulevard')
+        self.client.post(url, {'action': 'decide', 'merge': merge.pk, 'decision': 'merge', 'keeper': 11,
+                               'final_name': 'Capital Boulevard'})
+        merge.refresh_from_db()
+        self.assertEqual((merge.status, merge.keeper_wp_id, merge.final_name, merge.decided_by_username),
+                         (TagMerge.APPROVED, 11, 'Capital Boulevard', 'staff'))
+
+        other = TagMerge.objects.create(site=self.site, found_by=TagMerge.MANUAL, tag_wp_ids=[10, 12],
+                                        signature='10,12', keeper_wp_id=12, final_name='Transit')
+        response = self.client.post(url, {'action': 'decide', 'merge': other.pk, 'decision': 'merge',
+                                          'keeper': 12, 'final_name': 'Transit'}, follow=True)
+        self.assertContains(response, 'already in another approved group')
+        other.refresh_from_db()
+        self.assertEqual(other.status, TagMerge.PROPOSED)
+
+    def test_manual_merge_rename_and_categories(self):
+        url = reverse('ai_lab_dtraleigh:cleanup')
+        self.client.post(url, {'action': 'manual_merge', 'names': 'Transit, union station'})
+        self.assertEqual(TagMerge.objects.get(site=self.site, found_by=TagMerge.MANUAL).tag_wp_ids, [12, 13])
+        self.client.post(url, {'action': 'rename', 'tag': 'union station', 'new_name': 'Union Station District'})
+        rename = TagMerge.objects.get(site=self.site, signature='rename:13')
+        self.assertEqual((rename.status, rename.final_name), (TagMerge.APPROVED, 'Union Station District'))
+        conversion = CategoryConversion.objects.create(site=self.site, category_wp_id=2, category_name='Restaurants',
+                                                       tag_name='Restaurants')
+        self.client.post(url, {'action': 'categories', 'decision': 'approve', 'selected': [conversion.pk],
+                               f'fallback_{conversion.pk}': 3, f'tag_name_{conversion.pk}': 'Food'})
+        conversion.refresh_from_db()
+        self.assertEqual((conversion.status, conversion.fallback_wp_id, conversion.tag_name),
+                         (CategoryConversion.APPROVED, 3, 'Food'))
+
+    def test_dry_run_from_the_apply_page(self):
+        merge = self.approve_merge([10, 11], 11, 'Capital Boulevard')
+        page = self.client.get(reverse('ai_lab_dtraleigh:apply'))
+        self.assertContains(page, 'Merge capital blvd, capital boulevard into')
+        self.assertContains(page, 'Dry run only')
+        response = self.client.post(reverse('ai_lab_dtraleigh:apply'), {'mode': 'dry_run', 'merge': [merge.pk]})
+        batch = ChangeBatch.objects.get(site=self.site)
+        self.assertTrue(batch.dry_run)
+        self.assertRedirects(response, reverse('ai_lab_dtraleigh:changes') + f'?run={batch.pk}',
+                             fetch_redirect_response=False)
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:changes') + f'?run={batch.pk}'),
+                            f'dtrRunBatches([{batch.pk}]')
+        progress = self.client.post(reverse('ai_lab_dtraleigh:batch_run', args=[batch.pk]),
+                                    HTTP_ACCEPT='application/json').json()
+        self.assertEqual((progress['status'], progress['finished'], progress['done'], progress['total']),
+                         ('done', True, 5, 5))
+        self.assertEqual(self.wp.writes, [])
+        detail = self.client.get(reverse('ai_lab_dtraleigh:batch', args=[batch.pk]))
+        self.assertContains(detail, 'Would send')
+        self.assertContains(detail, 'delete capital boulevard')
+
+    def test_apply_refuses_writes_when_they_are_off(self):
+        merge = self.approve_merge([10, 11], 11, 'Capital Boulevard')
+        response = self.client.post(reverse('ai_lab_dtraleigh:apply'), {'mode': 'apply', 'merge': [merge.pk]},
+                                    follow=True)
+        self.assertContains(response, 'Writes are off')
+        self.assertFalse(ChangeBatch.objects.exists())
+
+    @override_settings(DTR_WP_WRITES_ENABLED=True)
+    def test_apply_and_undo_through_the_pages(self):
+        merge = self.approve_merge([10, 11], 11, 'Capital Boulevard')
+        before = self.snapshot()
+        self.client.post(reverse('ai_lab_dtraleigh:apply'), {'mode': 'apply', 'merge': [merge.pk]})
+        batch = ChangeBatch.objects.get(site=self.site)
+        self.assertFalse(batch.dry_run)
+        self.client.post(reverse('ai_lab_dtraleigh:batch_run', args=[batch.pk]))
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, ChangeBatch.DONE, batch.error)
+        self.assertNotIn(10, self.wp.tags)
+
+        response = self.client.post(reverse('ai_lab_dtraleigh:batch_undo', args=[batch.pk]), {'mode': 'apply'})
+        undo = ChangeBatch.objects.get(undo_of=batch)
+        self.assertRedirects(response, reverse('ai_lab_dtraleigh:batch', args=[undo.pk]), fetch_redirect_response=False)
+        self.assertFalse(undo.dry_run)
+        self.assertEqual(self.snapshot()[101][0], ['Capital Boulevard', 'Transit'])   # nothing sent until it runs
+        self.client.post(reverse('ai_lab_dtraleigh:batch_run', args=[undo.pk]))
+        self.assertEqual(self.snapshot(), before)
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:changes')), 'undone')
+
+
+class ApplyCommandTests(CleanupTestCase):
+    def call(self, *args):
+        from django.core.management import call_command
+        out = io.StringIO()
+        with mock.patch('ai_lab_dtraleigh.management.commands.dtr_apply.get_client', return_value=self.wpc):
+            call_command('dtr_apply', '--site', 'dev', *args, stdout=out)
+        return out.getvalue()
+
+    def test_dry_run_by_default(self):
+        self.approve_merge([10, 11], 11, 'Capital Boulevard')
+        self.assertIn('Dry run: nothing was sent', self.call())
+        self.assertEqual(self.wp.writes, [])
+
+    def test_commit_and_undo(self):
+        self.approve_merge([10, 11], 11, 'Capital Boulevard')
+        before = self.snapshot()
+        self.call('--commit')
+        batch = ChangeBatch.objects.get(site=self.site, dry_run=False)
+        self.assertNotIn(10, self.wp.tags)
+        self.call('--undo', str(batch.pk), '--commit')
+        self.assertEqual(self.snapshot(), before)
+
+    @override_settings(DTR_WP_WRITES_ENABLED=False)
+    def test_commit_needs_writes_on(self):
+        from django.core.management.base import CommandError
+        self.approve_merge([10, 11], 11, 'Capital Boulevard')
+        with self.assertRaisesMessage(CommandError, 'DTR_WP_WRITES_ENABLED'):
+            self.call('--commit')

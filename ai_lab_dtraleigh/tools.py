@@ -15,11 +15,12 @@ TOOLS = (
     Tool(
         name='Tag Enrichment',
         description=(
-            'Browse every dtraleigh.com post with its tags. Next: merge duplicate tags, '
-            'then suggest more tags for each post.'
+            'Browse every dtraleigh.com post with its tags, and clean up the tag list: merge '
+            'duplicates, fix names and turn unused categories into tags, with a dry run and undo. '
+            'Next: suggest more tags for each post.'
         ),
         url_name='ai_lab_dtraleigh:posts',
         icon='bi-tags',
-        status='Read-only',
+        status='Cleanup',
     ),
 )

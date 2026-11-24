@@ -6,15 +6,19 @@ or asks for something the role can't do anyway. Requests the plugin should let
 through also aim at missing IDs, so WordPress answers them with a 404.
 
 The write test (dev only, and only with DTR_WP_WRITES_ENABLED=True) makes real
-changes, and undoes them before it finishes.
+changes through the merge and undo code, and cleans up before it finishes.
 """
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from django.conf import settings
+from django.utils import timezone
 
+from ai_lab_dtraleigh.models import ChangeBatch, TagMerge, WPPost, WPTag
+from ai_lab_dtraleigh.tagging.apply import BatchError, plan_undo, run_to_end
 from ai_lab_dtraleigh.wordpress.client import PROBE_ID, WordPressError
+from ai_lab_dtraleigh.wordpress.sync import _save_terms
 
 PLUGIN_PATH = Path(__file__).resolve().parent / 'mu-plugin' / 'casa-tagger.php'
 LOGIN_REFUSED_TEXT = 'This account is used by casa'
@@ -201,16 +205,24 @@ def _pick_test_post(client):
         'status': 'publish', 'context': 'edit', 'per_page': 1, '_fields': 'id,title.raw,tags,content.raw'})[0]
 
 
-def run_write_test(client, site):
-    """The tag-update round trip on dev. Returns a list of Check.
+def _cache_post_tags(site, post_id, tag_ids):
+    post = WPPost.objects.filter(site=site, wp_id=post_id).first()
+    if post:
+        post.tags.set(WPTag.objects.filter(site=site, wp_id__in=tag_ids))
 
-    1. Create two temporary tags, casa-test-a and casa-test-b.
-    2. Add casa-test-a to a post, preferably one with an iframe.
-    3. Replace it with casa-test-b, as a merge would.
-    4. Put the post's original tags back, as undoing the merge would, and check
-       that its tags and raw content match what they were, byte for byte.
-    5. Delete both tags.
-    The post's tags are restored and the tags deleted even if a step fails.
+
+def run_write_test(client, site, *, user=None):
+    """The tag-update round trip on dev, through the same merge and undo code as real cleanup.
+
+    1. Create two temporary tags, casa-test-a and casa-test-b, and add casa-test-a
+       to a post, preferably one with an iframe.
+    2. Merge casa-test-a into casa-test-b: the post moves to casa-test-b and
+       casa-test-a is deleted.
+    3. Undo the merge: casa-test-a is recreated (with a new ID) and the post
+       moves back to it.
+    4. After every step, check the post's raw content is unchanged, byte for byte.
+    5. Restore the post's original tags and delete the test tags, even if a step failed.
+    Both batches stay in the change log.
     """
     group = 'Write test'
     if site.is_live:
@@ -227,52 +239,77 @@ def run_write_test(client, site):
     results.append(Check(group, 'Test post', None,
                          f"{post_id} \"{post['title']['raw'][:60]}\": {original_raw.count('<iframe')} "
                          f"iframes, tags {original_tags}"))
-    created = []
-    tags_changed = False
+    created = set()
 
     def content_unchanged(step):
         now = client.get_post(post_id, fields='id,tags,content.raw')
         same = now['content']['raw'] == original_raw
         results.append(Check(group, f'Raw content unchanged after {step}', same,
                              f'{len(original_raw)} characters' if same else 'raw content differs'))
-        return now
+        return sorted(now.get('tags') or [])
+
+    def batch_ok(name, batch):
+        ok = batch.status == ChangeBatch.DONE
+        results.append(Check(group, name, ok, f'batch #{batch.pk}: {batch.get_status_display()}'
+                             + (f': {batch.error}' if batch.error else '')))
+        return ok
 
     try:
+        made = []
         for name in TEST_TAG_NAMES:
             result = client.create_tag(name, dry_run=False)
-            created.append(result.data['id'])
+            made.append(result.data)
+            created.add(result.data['id'])
             results.append(Check(group, f'Create tag {name}', True,
                                  f"id {result.data['id']}" + (' (already existed)' if result.existed else '')))
-        tag_a, tag_b = created
+        tag_a, tag_b = made[0]['id'], made[1]['id']
+        _save_terms(site, WPTag, made, delete_missing=False)   # so the merge can be planned from the cache
 
         client.set_post_tags(post_id, [*original_tags, tag_a], dry_run=False)
-        tags_changed = True
+        _cache_post_tags(site, post_id, [*original_tags, tag_a])
         results.append(Check(group, 'Add casa-test-a to the post', True, ''))
         content_unchanged('adding a tag')
 
-        client.set_post_tags(post_id, [*original_tags, tag_b], dry_run=False)
-        results.append(Check(group, 'Replace it with casa-test-b (merge)', True, ''))
-        content_unchanged('the merge')
+        merge = TagMerge.objects.create(
+            site=site, found_by=TagMerge.MANUAL, status=TagMerge.APPROVED, tag_wp_ids=sorted([tag_a, tag_b]),
+            signature=f'write-test:{timezone.now().isoformat()}', keeper_wp_id=tag_b,
+            final_name=TEST_TAG_NAMES[1], reason='dtr_wp_check --write-test')
+        batch = ChangeBatch.objects.create(
+            site=site, kind=ChangeBatch.WRITE_TEST, label='Write test: merge casa-test-a into casa-test-b',
+            dry_run=False, merge=merge, user_id=getattr(user, 'pk', None), username=getattr(user, 'username', ''))
+        if batch_ok('Merge casa-test-a into casa-test-b', run_to_end(batch, client)):
+            tags = content_unchanged('the merge')
+            results.append(Check(group, 'Post moved to casa-test-b', tags == sorted([*original_tags, tag_b]),
+                                 f'tags {tags}'))
 
-        client.set_post_tags(post_id, original_tags, dry_run=False)
-        tags_changed = False
-        now = content_unchanged('the undo')
-        results.append(Check(group, 'Original tags restored (undo)', sorted(now.get('tags') or []) == original_tags,
-                             f"tags {sorted(now.get('tags') or [])}"))
-    except WordPressError as exc:
+            undo = run_to_end(plan_undo(batch, user=user, dry_run=False), client)
+            if batch_ok('Undo the merge', undo):
+                recreated = undo.remap.get(f'tags:{tag_a}')
+                if recreated:
+                    created.add(recreated)
+                tags = content_unchanged('the undo')
+                results.append(Check(group, 'Post back on casa-test-a (recreated)',
+                                     bool(recreated) and tags == sorted([*original_tags, recreated]),
+                                     f'casa-test-a is now id {recreated}; tags {tags}'))
+    except (WordPressError, BatchError) as exc:
         results.append(Check(group, 'Round trip', False, str(exc)))
     finally:
-        if tags_changed:
-            try:
+        try:
+            if sorted(client.post_terms([post_id]).get(post_id, {}).get('tags', [])) != original_tags:
                 client.set_post_tags(post_id, original_tags, dry_run=False)
-                results.append(Check(group, 'Clean-up: original tags restored', True, ''))
-            except WordPressError as exc:
-                results.append(Check(group, 'Clean-up: original tags restored', False,
-                                     f'{exc}. Restore tags {original_tags} on post {post_id} by hand.'))
-        for tag_id in created:
+            _cache_post_tags(site, post_id, original_tags)
+            results.append(Check(group, 'Clean-up: original tags restored', True, ''))
+        except WordPressError as exc:
+            results.append(Check(group, 'Clean-up: original tags restored', False,
+                                 f'{exc}. Restore tags {original_tags} on post {post_id} by hand.'))
+        for tag_id in sorted(created):
             try:
                 client.delete_tag(tag_id, dry_run=False)
-                results.append(Check(group, f'Delete test tag {tag_id}', True, ''))
+                results.append(Check(group, f'Clean-up: delete test tag {tag_id}', True, ''))
             except WordPressError as exc:
-                results.append(Check(group, f'Delete test tag {tag_id}', False, f'{exc}. Delete it by hand.'))
+                if exc.status == 404:
+                    continue   # the merge already deleted it
+                results.append(Check(group, f'Clean-up: delete test tag {tag_id}', False,
+                                     f'{exc}. Delete it by hand.'))
+        WPTag.objects.filter(site=site, wp_id__in=created).delete()
     return results

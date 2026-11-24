@@ -1,0 +1,97 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Apply{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<h1 class="h3 mb-1">Apply to {{ site.name }}</h1>
+<p class="small text-body-secondary">
+    This preview comes from casa's copy of the site. Each item runs as its own batch in the change log, so each
+    can be undone on its own. Before every write, casa reads the post again from WordPress and keeps any tags
+    added there since the last sync.
+    A <strong>dry run</strong> reads WordPress and records what it would send, but sends nothing.
+</p>
+
+{% if stopped %}
+    <div class="alert alert-warning">
+        <strong>Stopped part-way.</strong> These batches need finishing or undoing before their items can be applied again:
+        <ul class="mb-0">
+            {% for b in stopped %}<li><a href="{% url 'ai_lab_dtraleigh:batch' b.pk %}">#{{ b.pk }} {{ b.label }}</a> ({{ b.get_status_display }})</li>{% endfor %}
+        </ul>
+    </div>
+{% endif %}
+
+{% if not merges and not conversions %}
+    <p class="text-body-secondary">Nothing is approved for {{ site.name }} yet. Approve merges, renames and categories on the <a href="{% url 'ai_lab_dtraleigh:cleanup' %}">Cleanup</a> tab.</p>
+{% else %}
+<form method="post" id="apply-form">
+    {% csrf_token %}
+    {% if merges %}
+    <h2 class="h5">Merges and renames</h2>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead><tr><th scope="col"><span class="visually-hidden">Include</span></th><th scope="col">What</th><th scope="col">Posts that change</th><th scope="col">Details</th></tr></thead>
+            <tbody>
+            {% for p in merges %}
+                <tr>
+                    <td><input class="form-check-input" type="checkbox" name="merge" value="{{ p.merge.pk }}" aria-label="Include"
+                               {% if p.ok %}checked{% else %}disabled{% endif %}></td>
+                    <td>{{ p.label }}</td>
+                    <td class="small">
+                        {{ p.post_count }}
+                        {% for post in p.sample_posts %}<div class="text-body-secondary">{{ post.title|truncatechars:60 }}</div>{% endfor %}
+                    </td>
+                    <td class="small">
+                        {% if p.folded %}Deletes {% for t in p.folded %}"{{ t.name }}"{% if not forloop.last %}, {% endif %}{% endfor %}. {% endif %}
+                        {% if p.keeper and p.final_name != p.keeper.name %}Renames "{{ p.keeper.name }}" to "{{ p.final_name }}". {% endif %}
+                        {% if p.new_slug %}New address: /tag/{{ p.new_slug }}/ (was /tag/{{ p.keeper.slug }}/). {% endif %}
+                        {% for problem in p.problems %}<div class="text-danger">{{ problem }}</div>{% endfor %}
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
+    {% if conversions %}
+    <h2 class="h5">Categories to tags</h2>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead><tr><th scope="col"><span class="visually-hidden">Include</span></th><th scope="col">What</th><th scope="col">Posts that change</th><th scope="col">Details</th></tr></thead>
+            <tbody>
+            {% for p in conversions %}
+                <tr>
+                    <td><input class="form-check-input" type="checkbox" name="conversion" value="{{ p.conversion.pk }}" aria-label="Include"
+                               {% if p.ok %}checked{% else %}disabled{% endif %}></td>
+                    <td>{{ p.label }}</td>
+                    <td class="small">{{ p.post_count }}</td>
+                    <td class="small">
+                        Tag "{{ p.conversion.tag_name }}" ({% if p.tag %}exists{% else %}new{% endif %}).
+                        {% if p.fallback %}{{ p.fallback_count }} post(s) move to "{{ p.fallback.name }}". {% endif %}
+                        Then the category is deleted.
+                        {% for problem in p.problems %}<div class="text-danger">{{ problem }}</div>{% endfor %}
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
+    <p class="small text-body-secondary">About {{ post_total }} post update(s) in all, sent about one a second.</p>
+    <div class="d-flex flex-wrap align-items-center gap-2">
+        <button type="submit" name="mode" value="dry_run" class="btn btn-outline-primary">Dry run</button>
+        {% if writes_enabled %}
+            <button type="submit" name="mode" value="apply" class="btn btn-danger"
+                    onclick="return confirm('Write the ticked changes to {{ site.name|escapejs }}?');">
+                Apply to {{ site.name }}
+            </button>
+        {% else %}
+            <span class="small text-body-secondary">Dry run only: writes are off (DTR_WP_WRITES_ENABLED=False).</span>
+        {% endif %}
+    </div>
+</form>
+{% endif %}
+{% endblock %}

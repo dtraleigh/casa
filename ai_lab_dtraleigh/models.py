@@ -168,3 +168,183 @@ class WPPost(models.Model):
     @property
     def edit_url(self):
         return self.site.edit_url(self.wp_id)
+
+
+# -- Phase 2: tag cleanup, the change log and undo ------------------------------
+
+class TagMerge(models.Model):
+    """A group of tags to merge into one, or (with a single tag) a rename.
+
+    Holds WordPress IDs rather than links to WPTag, because merged tags are
+    deleted and the record has to outlive them.
+    """
+    EXACT, TYPO, MODEL, MANUAL, CASE, RENAME = 'exact', 'typo', 'model', 'manual', 'case', 'rename'
+    FOUND_BY_CHOICES = [
+        (EXACT, 'Exact match'), (TYPO, 'Typo'), (MODEL, 'Model hint'), (MANUAL, 'Manual'),
+        (CASE, 'Capitalization'), (RENAME, 'Rename'),
+    ]
+    PROPOSED, LATER, APPROVED, DISMISSED, APPLIED, UNDONE = (
+        'proposed', 'later', 'approved', 'dismissed', 'applied', 'undone')
+    STATUS_CHOICES = [
+        (PROPOSED, 'To review'), (LATER, 'Later'), (APPROVED, 'Approved'),
+        (DISMISSED, 'Not duplicates'), (APPLIED, 'Applied'), (UNDONE, 'Undone'),
+    ]
+
+    site = models.ForeignKey(Site, on_delete=models.CASCADE, related_name='merges')
+    found_by = models.CharField(max_length=10, choices=FOUND_BY_CHOICES)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=PROPOSED)
+    tag_wp_ids = models.JSONField(help_text='WordPress IDs of every tag in the group, sorted.')
+    # Remembers a decision: a group with the same tags is never proposed twice.
+    signature = models.CharField(max_length=500)
+    keeper_wp_id = models.PositiveBigIntegerField('tag to keep', null=True, blank=True)
+    final_name = models.CharField(max_length=200, blank=True)
+    reason = models.TextField(blank=True)
+    decided_by_user_id = models.IntegerField(null=True, blank=True)
+    decided_by_username = models.CharField(max_length=150, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['site', 'signature'], name='dtr_merge_site_signature'),
+        ]
+
+    def __str__(self):
+        return f'{self.get_found_by_display()}: {self.signature}'
+
+    @property
+    def is_rename(self):
+        return len(self.tag_wp_ids) == 1
+
+
+class CategoryConversion(models.Model):
+    """Turning a category into a tag with the same name (the categories decision, option B)."""
+    PROPOSED, APPROVED, DISMISSED, APPLIED, UNDONE = 'proposed', 'approved', 'dismissed', 'applied', 'undone'
+    STATUS_CHOICES = [
+        (PROPOSED, 'To review'), (APPROVED, 'Approved'), (DISMISSED, 'Keep as a category'),
+        (APPLIED, 'Applied'), (UNDONE, 'Undone'),
+    ]
+
+    site = models.ForeignKey(Site, on_delete=models.CASCADE, related_name='category_conversions')
+    category_wp_id = models.PositiveBigIntegerField()
+    category_name = models.CharField(max_length=200)
+    tag_name = models.CharField(max_length=200)
+    # Where a post goes if this was its only category. WordPress requires one.
+    fallback_wp_id = models.PositiveBigIntegerField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=PROPOSED)
+    decided_by_user_id = models.IntegerField(null=True, blank=True)
+    decided_by_username = models.CharField(max_length=150, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['category_name']
+        constraints = [
+            models.UniqueConstraint(fields=['site', 'category_wp_id'], name='dtr_conversion_site_category'),
+        ]
+
+    def __str__(self):
+        return f'{self.category_name} -> tag {self.tag_name}'
+
+
+class ChangeBatch(models.Model):
+    """One run of changes against WordPress: a merge, a rename, a category conversion or an undo."""
+    MERGE, RENAME, CATEGORY, UNDO, WRITE_TEST = 'merge', 'rename', 'category', 'undo', 'write_test'
+    KIND_CHOICES = [
+        (MERGE, 'Merge'), (RENAME, 'Rename'), (CATEGORY, 'Category to tag'), (UNDO, 'Undo'),
+        (WRITE_TEST, 'Write test'),
+    ]
+    QUEUED, RUNNING, DONE, FAILED = 'queued', 'running', 'done', 'failed'
+    STATUS_CHOICES = [(QUEUED, 'Queued'), (RUNNING, 'Running'), (DONE, 'Done'), (FAILED, 'Stopped')]
+
+    site = models.ForeignKey(Site, on_delete=models.CASCADE, related_name='batches')
+    kind = models.CharField(max_length=12, choices=KIND_CHOICES)
+    label = models.CharField(max_length=300)
+    dry_run = models.BooleanField(default=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=QUEUED)
+    merge = models.ForeignKey(TagMerge, on_delete=models.SET_NULL, null=True, blank=True, related_name='batches')
+    conversion = models.ForeignKey(CategoryConversion, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='batches')
+    undo_of = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='undos')
+    user_id = models.IntegerField(null=True, blank=True)
+    username = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    prepared_at = models.DateTimeField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    undone_at = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(blank=True)
+    # IDs of terms created while the batch ran, keyed by the ID the plan used:
+    # {"tags:-1": 5120} for a new tag, {"tags:57": 5121} for a deleted tag that an undo recreated.
+    remap = models.JSONField(default=dict, blank=True)
+    # Changes to casa's own data (alias rules) that an undo reverses.
+    local_changes = models.JSONField(default=list, blank=True)
+    # Keeps two browser tabs from running the same batch at once.
+    locked_until = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name_plural = 'change batches'
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f'#{self.pk} {self.label}'
+
+
+class Change(models.Model):
+    POST_TERMS = 'post_terms'
+    TAG_CREATE, TAG_RENAME, TAG_DELETE = 'tag_create', 'tag_rename', 'tag_delete'
+    CATEGORY_CREATE, CATEGORY_DELETE = 'category_create', 'category_delete'
+    TYPE_CHOICES = [
+        (POST_TERMS, 'Post tags and categories'), (TAG_CREATE, 'Create tag'), (TAG_RENAME, 'Rename tag'),
+        (TAG_DELETE, 'Delete tag'), (CATEGORY_CREATE, 'Create category'), (CATEGORY_DELETE, 'Delete category'),
+    ]
+    PENDING, DONE, SKIPPED = 'pending', 'done', 'skipped'
+    STATUS_CHOICES = [(PENDING, 'Pending'), (DONE, 'Done'), (SKIPPED, 'Skipped')]
+
+    batch = models.ForeignKey(ChangeBatch, on_delete=models.CASCADE, related_name='changes')
+    seq = models.PositiveIntegerField(help_text='Order in the plan.')
+    applied_order = models.PositiveIntegerField(null=True, blank=True, help_text='Order it actually ran in.')
+    change_type = models.CharField(max_length=20, choices=TYPE_CHOICES)
+    wp_id = models.BigIntegerField('WordPress ID', null=True, blank=True)
+    label = models.CharField(max_length=300, blank=True)
+    intent = models.JSONField(default=dict, blank=True)
+    before = models.JSONField(null=True, blank=True)
+    after = models.JSONField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=PENDING)
+    note = models.TextField(blank=True)
+    applied_at = models.DateTimeField(null=True, blank=True)
+    undone_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['batch', 'seq', 'id']
+
+    def __str__(self):
+        return f'{self.get_change_type_display()} {self.label}'
+
+
+class TagRule(models.Model):
+    """Rules for suggesting tags. Phase 2 creates aliases when it merges tags; Phase 3 adds the rest."""
+    IMPLIES, ALIAS, NEVER, GUIDANCE = 'implies', 'alias', 'never', 'guidance'
+    TYPE_CHOICES = [(IMPLIES, 'Implies'), (ALIAS, 'Alias'), (NEVER, 'Never suggest'), (GUIDANCE, 'Guidance')]
+
+    site = models.ForeignKey(Site, on_delete=models.CASCADE, related_name='rules')
+    rule_type = models.CharField(max_length=10, choices=TYPE_CHOICES)
+    phrase = models.CharField(max_length=200, blank=True, help_text='Alias: the text that means the target tag.')
+    source_wp_id = models.PositiveBigIntegerField(null=True, blank=True)
+    target_wp_id = models.PositiveBigIntegerField(null=True, blank=True)
+    target_name = models.CharField(max_length=200, blank=True)
+    text = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    notes = models.CharField(max_length=300, blank=True)
+    batch = models.ForeignKey(ChangeBatch, on_delete=models.SET_NULL, null=True, blank=True, related_name='rules',
+                              help_text='The merge that created this rule. Undoing the merge removes it.')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['rule_type', 'phrase']
+
+    def __str__(self):
+        return f'{self.get_rule_type_display()}: {self.phrase} => {self.target_name}'
