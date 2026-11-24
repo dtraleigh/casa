@@ -1229,6 +1229,39 @@ class WriteTestLogTests(TestCase):
         self.assertEqual(sorted(WPTag.objects.filter(site=site).values_list('name', flat=True)), ['Transit'])
         self.assertFalse(TagRule.objects.exists())
 
+    def test_migrations_are_applied_in_tests(self):
+        self.assertEqual(checks.pending_migrations(), [])
+
+    @override_settings(DTR_WP_WRITES_ENABLED=True)
+    def test_unapplied_migrations_stop_it_before_any_request(self):
+        client, transport = make_client(FakeWordPress())
+        with mock.patch.object(checks, 'pending_migrations', return_value=['0003_cleanup_and_change_log']):
+            results = checks.run_write_test(client, Site.objects.get(key='dev'))
+        self.assertEqual([(c.name, c.ok) for c in results], [('casa database up to date', False)])
+        self.assertIn('migrate ai_lab_dtraleigh --database=ai_lab', results[0].detail)
+        self.assertEqual(transport.sent, [])
+
+    @override_settings(DTR_WP_WRITES_ENABLED=True)
+    def test_a_database_error_still_cleans_up_and_reports(self):
+        # What happened on the server when migration 0003 hadn't been applied.
+        from django.db import ProgrammingError
+        wp = FakeWordPress()
+        wp.add_tag(1, 'Transit')
+        wp.add_post(11184, title='Embeds', tags=[1], content='<p>Map</p><iframe src="m"></iframe>')
+        client, _ = make_client(wp)
+        site = Site.objects.get(key='dev')
+        sync_site(site, client=client)
+        error = ProgrammingError('relation "ai_lab_dtraleigh_tagmerge" does not exist')
+        with mock.patch.object(checks.TagMerge.objects, 'create', side_effect=error), \
+                self.assertLogs('ai_lab_dtraleigh.wordpress.checks', 'ERROR'):
+            results = checks.run_write_test(client, site)
+        failed = {c.name: c.detail for c in results if c.ok is False}
+        self.assertEqual(list(failed), ['Round trip'])
+        self.assertIn('ProgrammingError', failed['Round trip'])
+        self.assertIn('Clean-up: original tags restored', [c.name for c in results if c.ok])
+        self.assertEqual(wp.posts[11184]['tags'], [1])
+        self.assertEqual([t['name'] for t in wp.tags.values()], ['Transit'])
+
 
 class SetPostTermsTests(SimpleTestCase):
     def test_tags_and_categories_go_in_one_request(self):

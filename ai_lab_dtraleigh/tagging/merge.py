@@ -207,6 +207,11 @@ class ConversionPreview:
         return not self.problems
 
     @property
+    def kept_count(self):
+        """Posts that have another category too, so they don't need the fallback."""
+        return self.post_count - self.fallback_count
+
+    @property
     def label(self):
         return f'Turn category "{self.conversion.category_name}" into a tag'
 

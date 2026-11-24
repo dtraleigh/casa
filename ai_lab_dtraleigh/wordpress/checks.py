@@ -8,17 +8,22 @@ through also aim at missing IDs, so WordPress answers them with a 404.
 The write test (dev only, and only with DTR_WP_WRITES_ENABLED=True) makes real
 changes through the merge and undo code, and cleans up before it finishes.
 """
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from django.conf import settings
+from django.db import connections, router
+from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
 from ai_lab_dtraleigh.models import ChangeBatch, TagMerge, WPPost, WPTag
 from ai_lab_dtraleigh.tagging.apply import BatchError, plan_undo, run_to_end
 from ai_lab_dtraleigh.wordpress.client import PROBE_ID, WordPressError
 from ai_lab_dtraleigh.wordpress.sync import _save_terms
+
+logger = logging.getLogger(__name__)
 
 PLUGIN_PATH = Path(__file__).resolve().parent / 'mu-plugin' / 'casa-tagger.php'
 LOGIN_REFUSED_TEXT = 'This account is used by casa'
@@ -205,6 +210,14 @@ def _pick_test_post(client):
         'status': 'publish', 'context': 'edit', 'per_page': 1, '_fields': 'id,title.raw,tags,content.raw'})[0]
 
 
+def pending_migrations():
+    """Names of this app's migrations not yet applied to its database (ai_lab on the server)."""
+    app_label = TagMerge._meta.app_label
+    executor = MigrationExecutor(connections[router.db_for_write(TagMerge)])
+    targets = [node for node in executor.loader.graph.leaf_nodes() if node[0] == app_label]
+    return [migration.name for migration, _ in executor.migration_plan(targets) if migration.app_label == app_label]
+
+
 def _cache_post_tags(site, post_id, tag_ids):
     post = WPPost.objects.filter(site=site, wp_id=post_id).first()
     if post:
@@ -230,6 +243,12 @@ def run_write_test(client, site, *, user=None):
     if not settings.DTR_WP_WRITES_ENABLED:
         return [Check(group, 'Writes enabled', False,
                       'Set DTR_WP_WRITES_ENABLED=True in .env to run the write test, and back to False after.')]
+    pending = pending_migrations()
+    if pending:
+        # Checked before anything is written: the merge and undo need the change-log tables.
+        return [Check(group, 'casa database up to date', False,
+                      f"Not applied yet: {', '.join(pending)}. "
+                      f'Run python manage.py migrate ai_lab_dtraleigh --database=ai_lab first.')]
 
     results = []
     post = _pick_test_post(client)
@@ -293,6 +312,11 @@ def run_write_test(client, site, *, user=None):
                                      f'casa-test-a is now id {recreated}; tags {tags}'))
     except (WordPressError, BatchError) as exc:
         results.append(Check(group, 'Round trip', False, str(exc)))
+    except Exception as exc:
+        # Anything else (a database error, a bug) is reported too, so the clean-up results still print.
+        logger.exception('Write test on %s stopped', site.name)
+        results.append(Check(group, 'Round trip', False,
+                             f'{type(exc).__name__}: {exc}. The traceback is in dtraleigh.log.'))
     finally:
         try:
             if sorted(client.post_terms([post_id]).get(post_id, {}).get('tags', [])) != original_tags:

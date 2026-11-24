@@ -1,17 +1,18 @@
 # DTRaleigh AI Tools — Planning Doc
 
-**Status:** Revision 7 (2026-11-24).
+**Status:** Revision 8 (2026-11-24).
 - **Phase 0 is done** on dev and live: the plugin, the `casa-tagger` account and the application passwords are set up.
 - **Phase 1 is done**, deployed to emo-server on 2026-11-24:
   - `dtr_wp_check` passes on dev and live;
   - full syncs complete on both, and every count matches WordPress's, including live's 249 untagged published posts;
   - the 59 tests pass on Postgres;
   - the site switcher works, and `dtraleigh.log` appears on the Logs page.
-- **Phase 2 is built and tested on Windows**, not yet deployed. Nothing has been written to either site.
-  - The duplicate finder, run on live's real tags, reproduces this plan's 12 exact groups and its three typo pairs.
-  - Dry runs against dev's real WordPress worked for a merge, two renames and a category conversion.
-  - The 98 tests pass.
-  - The remaining steps write to WordPress: the write test, then rollout stages 2 and 3. Each waits for your OK. See "Deploying and running Phase 2".
+- **Phase 2 is deployed and done on dev; live is next.**
+  - The write test passed on dev, and rollout stage 2 is done there:
+    - six merges were applied, one of them with a rename (`capital blvd` + `capital boulevard` → `Capital Boulevard`);
+    - a seventh (`Greenway` into `greenways`) was applied and undone, and `Greenway` came back with its slug and its post.
+  - **Live is unchanged:** all 13 exact groups, 6 typo groups, the capitalization list, the 2 district renames and the 10 categories are still to do. That is rollout stage 3, and Phase 2's "Done when" needs it.
+  - A category conversion hasn't yet run for real anywhere, so one gets tried on dev and undone before live (see "Deploying and running Phase 2").
 - Revision 2 added your first answers: duplicates are merged before enrichment, districts follow the Downtown Raleigh Alliance (DRA), WordPress gets a custom role plugin, modified dates may change, suggestions may run overnight, and dtraleigh.com is the only site.
 - Revision 3: district tags are named "… District", a post can have several districts, redirects are dropped, and the role of categories is under discussion.
 - Revision 4: all questions are answered.
@@ -31,7 +32,7 @@
 |---|---|---|---|
 | 0 | WordPress setup: custom role plugin, account, application password, verification | — | Done on dev and live (the write test is built and waits for your OK) |
 | 1 | DTRaleigh AI Tools section, WordPress connection, read-only sync and posts table | No | Done (deployed 2026-11-24) |
-| 2 | Tag cleanup: merge duplicates, fix names, carry out the categories decision. Also builds the safe write path (dry-run, change log, undo). | Yes | Built and tested; deploy, then dev and live rollout need your OK |
+| 2 | Tag cleanup: merge duplicates, fix names, carry out the categories decision. Also builds the safe write path (dry-run, change log, undo). | Yes | Deployed; done on dev (2026-11-24). Live cleanup next |
 | 3 | Rules (including districts) and the suggestion engine | No | Not started |
 | 4 | Review workflow: table, groups, new-tag inbox, keyboard | No | Not started |
 | 5 | Apply enrichment to WordPress | Yes | Not started |
@@ -587,7 +588,12 @@ Each conversion uses the same preview → confirm → log → undo path as a mer
 
 ### Deploying and running Phase 2
 
-1. **Deploy** with the usual server steps (see Testing). There is one new migration, `0003`.
+1. **Deploy** with the usual server steps (see Testing). There is one new migration, `0003`:
+   1. `python manage.py makemigrations ai_lab_dtraleigh` (it should report no changes);
+   2. `python manage.py migrate ai_lab_dtraleigh --database=ai_lab`;
+   3. `python manage.py showmigrations ai_lab_dtraleigh --database=ai_lab` should show `[X] 0003_cleanup_and_change_log`.
+
+   Passing tests don't prove this step was done: `--keepdb` applies new migrations to the test database by itself. The write test now refuses to start while a migration is missing.
 2. **Run the tests:** `python manage.py test ai_lab_dtraleigh --keepdb`.
 3. **Run the write test on dev** (needs your OK):
    1. set `DTR_WP_WRITES_ENABLED=True` in `.env`;
@@ -598,10 +604,31 @@ Each conversion uses the same preview → confirm → log → undo path as a mer
    3. on the Apply page, dry-run them, then apply them;
    4. check the tag pages on dev.dtraleigh.com;
    5. undo one merge from its batch page, and check that the tag and its posts are back.
-5. **Set `DTR_WP_WRITES_ENABLED=False` again,** then `sudo systemctl restart gunicorn-casa` so the web app sees it.
-6. **Rollout stage 3, live:**
+5. **Try one category conversion on dev,** since stages 2 and 3 above don't include one. Still with writes on:
+   1. on the Cleanup page, approve the smallest conversion, "Vicissitudes of the Oak City";
+   2. dry-run it, then apply it;
+   3. check on dev that its posts have the new tag and still have a category, and that the category is gone;
+   4. undo it, and check that the category and its posts are back.
+6. **Set `DTR_WP_WRITES_ENABLED=False` again,** then `sudo systemctl restart gunicorn-casa` so the web app sees it.
+7. **Rollout stage 3, live.** The Apply button only appears while writes are on, so:
    1. run `python manage.py dtr_snapshot --site live` first;
-   2. apply in small batches, dry-running each first.
+   2. set `DTR_WP_WRITES_ENABLED=True` and restart gunicorn-casa;
+   3. sync live, then click "Find candidates" on live's Cleanup page;
+   4. apply in small batches, dry-running each first, and spot-check the tag pages on dtraleigh.com;
+   5. set `DTR_WP_WRITES_ENABLED=False` and restart gunicorn-casa when you stop for the day.
+
+**Results on dev, 2026-11-24** (read back from dev's REST API afterwards):
+
+- **Applied:**
+  - `Acorn` → `The Acorn`;
+  - `Char-Grill` → `Char Grill`;
+  - `The Diner` → `Diner`;
+  - `link apartment` → `Link Apartments`;
+  - `Meetup` → `Meetups`;
+  - `capital blvd` and `capital boulevard`, kept as `Capital Boulevard`. Post 3832 had both and now has one.
+- **Applied and undone:** `Greenway` into `greenways`. `Greenway` came back with the same slug (`greenway`) and the same post (11792), under a new ID (721), as designed.
+- **Dev now has:** 8 exact groups left (live has 13), and the same 6 typo groups. Dev's extra exact group, `R Line` / `R-Line`, exists only on dev.
+- **Not yet run for real:** a category conversion and a capitalization-only rename.
 
 ---
 

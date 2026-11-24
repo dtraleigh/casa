@@ -68,8 +68,14 @@
                     <td>{{ p.label }}</td>
                     <td class="small">{{ p.post_count }}</td>
                     <td class="small">
-                        Tag "{{ p.conversion.tag_name }}" ({% if p.tag %}exists{% else %}new{% endif %}).
-                        {% if p.fallback %}{{ p.fallback_count }} post(s) move to "{{ p.fallback.name }}". {% endif %}
+                        Each post gets the tag "{{ p.conversion.tag_name }}" ({% if p.tag %}it exists{% else %}new{% endif %})
+                        and loses the category.
+                        {% if p.fallback %}
+                            {% if p.fallback_count %}
+                                {{ p.fallback_count }} of them {{ p.fallback_count|pluralize:"has,have" }} no other category, so {{ p.fallback_count|pluralize:"it gets,they get" }} "{{ p.fallback.name }}" in its place.
+                                {% if p.kept_count %}The other {{ p.kept_count }} already {{ p.kept_count|pluralize:"has,have" }} another category.{% endif %}
+                            {% else %}Every post already has another category.{% endif %}
+                        {% endif %}
                         Then the category is deleted.
                         {% for problem in p.problems %}<div class="text-danger">{{ problem }}</div>{% endfor %}
                     </td>
