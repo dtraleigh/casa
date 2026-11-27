@@ -7,8 +7,9 @@
 
 <h1 class="h3 mb-1">Districts on {{ site.name }}</h1>
 <p class="small text-body-secondary">
-    The model uses these descriptions to guess a post's district when no rule applies; a guess is never pre-selected.
-    Mapping place tags below turns guesses into Implies rules, which code then applies to every post with that tag.
+    A post gets a district only from an Implies rule ("place tag &rArr; district"). Mapping place tags below makes
+    those rules: the model guesses each tag's district from these descriptions, and you confirm or change each guess.
+    The descriptions also go into every suggestion's prompt.
 </p>
 
 {% if not group %}
@@ -25,10 +26,18 @@
     </div></div>
 {% else %}
 
+<div class="border border-warning rounded p-2 small mb-3">
+    <i class="bi bi-exclamation-triangle me-1 text-warning" aria-hidden="true"></i>
+    <strong>Editing a description, or adding a district, changes the prompt for every post.</strong>
+    Every suggestion then needs the model again: one run of <code>dtr_suggest --site {{ site.key }} --status stale</code>, which takes hours.
+    Edit them all in one sitting, then run it once.
+    Confirming guesses below only changes rules, which "Re-apply rules" catches up in seconds.
+</div>
+
 <div class="row g-3 mb-4">
     {% for m in members %}
     <div class="col-12 col-lg-6">
-        <form method="post" class="card h-100">
+        <form method="post" class="card h-100" data-dtr-confirm="prompt">
             {% csrf_token %}
             <input type="hidden" name="action" value="save_member">
             <input type="hidden" name="member" value="{{ m.member.pk }}">
@@ -41,7 +50,7 @@
                     <div class="small text-body-secondary mb-1">Uses the tag <strong>{{ m.renamed_from }}</strong>, which Phase 2 renames to {{ m.member.name }}.</div>
                 {% endif %}
                 <label class="visually-hidden" for="d-{{ m.member.pk }}">Description</label>
-                <textarea class="form-control form-control-sm" id="d-{{ m.member.pk }}" name="description" rows="2">{{ m.member.description }}</textarea>
+                <textarea class="form-control form-control-sm" id="d-{{ m.member.pk }}" name="description" rows="2" data-dtr-watch>{{ m.member.description }}</textarea>
                 <button type="submit" class="btn btn-sm btn-outline-primary mt-2">Save</button>
             </div>
         </form>
@@ -52,16 +61,16 @@
 <details class="mb-4">
     <summary class="small">Group settings, and adding a district</summary>
     <div class="row g-3 mt-1">
-        <form method="post" class="col-12 col-lg-6">
+        <form method="post" class="col-12 col-lg-6" data-dtr-confirm="prompt">
             {% csrf_token %}
             <input type="hidden" name="action" value="save_group">
             <label class="form-label small mb-0" for="g-desc">What the model is told about the group</label>
-            <textarea class="form-control form-control-sm" id="g-desc" name="description" rows="2">{{ group.description }}</textarea>
+            <textarea class="form-control form-control-sm" id="g-desc" name="description" rows="2" data-dtr-watch>{{ group.description }}</textarea>
             <label class="form-label small mb-0 mt-2" for="g-max">Most districts per post (empty for no limit)</label>
             <input class="form-control form-control-sm w-auto" id="g-max" name="max_per_post" inputmode="numeric" value="{{ group.max_per_post|default_if_none:'' }}">
             <button type="submit" class="btn btn-sm btn-outline-primary mt-2">Save</button>
         </form>
-        <form method="post" class="col-12 col-lg-6">
+        <form method="post" class="col-12 col-lg-6" data-dtr-confirm="prompt">
             {% csrf_token %}
             <input type="hidden" name="action" value="add_member">
             <label class="form-label small mb-0" for="n-name">New district's tag name</label>
@@ -131,7 +140,8 @@
         </table>
     </div>
     <button type="submit" class="btn btn-sm btn-primary">Save the ticked rows</button>
-    <span class="small text-body-secondary ms-2">A district makes the Implies rule "tag &rArr; district"; "No district" files the tag under No district.</span>
+    <span class="small text-body-secondary ms-2">A district makes the Implies rule "tag &rArr; district"; "No district" files the tag under No district.
+        Afterwards, "Re-apply rules" (seconds) adds the new districts to existing suggestions.</span>
 </form>
 {% for row in rows %}{% if row.guess.status != 'guessed' %}
     <form method="post" id="reopen-{{ row.guess.pk }}" class="d-none">

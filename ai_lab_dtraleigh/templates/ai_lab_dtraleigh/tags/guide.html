@@ -1,0 +1,650 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Guide{% endblock %}
+
+{% block extra_css %}
+{% include 'ai_lab_dtraleigh/tags/_chip_css.html' %}
+<style>
+    .guide { max-width: 62rem; }
+    .guide h2 { margin-top: 2.5rem; padding-top: .5rem; border-top: 1px solid var(--bs-border-color); }
+    .guide h3 { margin-top: 1.75rem; }
+    .guide h4 { margin-top: 1.25rem; font-size: 1rem; }
+    .guide pre.mermaid { background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color); border-radius: .5rem;
+                         padding: 1rem; text-align: center; overflow-x: auto; }
+    .guide pre.cmd { background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color); border-radius: .375rem;
+                     padding: .5rem .75rem; font-size: .85rem; white-space: pre-wrap; }
+    .guide table { font-size: .9rem; }
+    .guide-toc { top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; font-size: .9rem; }
+    .guide-toc a { text-decoration: none; display: block; padding: .15rem 0; }
+    .guide-toc .sub { padding-left: .9rem; font-size: .85rem; }
+    .state-done { color: var(--bs-success); }
+    .state-attention { color: var(--bs-warning-text-emphasis); }
+    .state-todo { color: var(--bs-primary); }
+    .state-later { color: var(--bs-secondary-color); }
+    .guide .step-card { border-left: 4px solid var(--bs-primary); }
+</style>
+{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+{% with key=site.key|default:'live' %}
+
+<div class="row g-4">
+<nav class="col-lg-3 d-none d-lg-block" aria-label="Guide contents">
+    <div class="guide-toc sticky-top">
+        <div class="fw-semibold mb-1">On this page</div>
+        <a href="#overview">What this tool does</a>
+        <a href="#progress">Where {{ site.name|default:"this site" }} is now</a>
+        <a href="#happy-path">The happy path</a>
+        <a href="#suggestions">How suggestions are made</a>
+        <a href="#stale">Stale suggestions</a>
+        <a href="#pages">The pages, one by one</a>
+        <a class="sub" href="#page-posts">Posts</a>
+        <a class="sub" href="#page-post">A post's page</a>
+        <a class="sub" href="#page-cleanup">Cleanup</a>
+        <a class="sub" href="#page-apply">Apply</a>
+        <a class="sub" href="#page-changes">Change log</a>
+        <a class="sub" href="#page-districts">Districts</a>
+        <a class="sub" href="#page-rules">Rules</a>
+        <a href="#edge-cases">Edge cases and problems</a>
+        <a href="#commands">Commands</a>
+        <a class="sub" href="#cmd-dtr_wp_check">dtr_wp_check</a>
+        <a class="sub" href="#cmd-dtr_sync">dtr_sync</a>
+        <a class="sub" href="#cmd-dtr_snapshot">dtr_snapshot</a>
+        <a class="sub" href="#cmd-dtr_find_duplicates">dtr_find_duplicates</a>
+        <a class="sub" href="#cmd-dtr_apply">dtr_apply</a>
+        <a class="sub" href="#cmd-dtr_districts">dtr_districts</a>
+        <a class="sub" href="#cmd-dtr_suggest">dtr_suggest</a>
+        <a class="sub" href="#cmd-dtr_eval">dtr_eval</a>
+        <a href="#settings">Settings and safety</a>
+        <a href="#glossary">Glossary</a>
+    </div>
+</nav>
+
+<div class="col-12 col-lg-9 guide">
+
+<h1 class="h3 mb-1">Tag Enrichment guide</h1>
+<p class="text-body-secondary">How the tool works, the order to use it in, and every command. Command examples use
+    <code>--site {{ key }}</code>, the site you're working on now.</p>
+
+{# ============================================================================ overview #}
+<h2 class="h4" id="overview">What this tool does</h2>
+<p>
+    dtraleigh.com has thousands of posts and a tag list that grew by hand over many years: duplicates, typos,
+    inconsistent capitals, and many posts with few or no tags. This tool fixes that in two stages:
+</p>
+<ol>
+    <li><strong>Clean up the tags.</strong> Merge duplicates, fix names, and turn little-used categories into tags.
+        You decide every change, see a dry run, and can undo any batch.</li>
+    <li><strong>Suggest tags for every post.</strong> Code and a local model (Ollama, on emo-server) read each post
+        and suggest tags. Rules you write and the district map are applied by code, so they're always followed.</li>
+</ol>
+<p>
+    casa keeps its own copy of the site's posts, tags and categories, made by <strong>syncing</strong>. Everything
+    except applying is done on that copy. Nothing is written to WordPress unless you approve it,
+    <code>DTR_WP_WRITES_ENABLED</code> is on, and you press Apply (or run <code>dtr_apply --commit</code>).
+</p>
+<pre class="mermaid">
+flowchart LR
+    WP[("WordPress<br/>dtraleigh.com")] -->|"Sync: read only"| COPY[("casa's copy<br/>posts, tags, categories")]
+    COPY --> CLEAN["Cleanup decisions"]
+    CLEAN -->|"Apply: dry run, then write"| WP
+    COPY --> SUGG["Suggestions"]
+    RULES["Your rules and<br/>the district map"] --> SUGG
+    MODEL["Local model<br/>(Ollama)"] --> SUGG
+    SUGG -.->|"Phases 4 and 5:<br/>review, then apply"| WP
+</pre>
+<p class="small text-body-secondary">
+    Reviewing suggestions post by post (Phase 4) and writing them to WordPress (Phase 5) aren't built yet. Today,
+    suggestions are for reading on the Posts tab and on each post's page.
+</p>
+
+{# ============================================================================ progress #}
+<h2 class="h4" id="progress">Where {{ site.name|default:"this site" }} is now</h2>
+<p class="small text-body-secondary">Worked out from what's in casa right now. Each row links to the page for that step.</p>
+{% if progress %}
+<div class="table-responsive">
+<table class="table table-sm align-middle">
+    <tbody>
+    {% for s in progress %}
+        <tr>
+            <td class="text-nowrap">
+                {% if s.state == 'done' %}<i class="bi bi-check-circle-fill state-done" aria-label="done"></i>
+                {% elif s.state == 'attention' %}<i class="bi bi-exclamation-circle-fill state-attention" aria-label="needs attention"></i>
+                {% elif s.state == 'todo' %}<i class="bi bi-arrow-right-circle-fill state-todo" aria-label="to do"></i>
+                {% else %}<i class="bi bi-circle state-later" aria-label="not yet"></i>{% endif %}
+                <span class="ms-1">{{ s.number }}.</span>
+            </td>
+            <td class="text-nowrap"><a href="{{ s.url }}">{{ s.title }}</a></td>
+            <td class="small">{{ s.detail }}</td>
+        </tr>
+    {% endfor %}
+    {% if stale.total %}
+        <tr>
+            <td><i class="bi bi-exclamation-circle-fill state-attention" aria-label="needs attention"></i></td>
+            <td class="text-nowrap"><a href="#stale">Stale suggestions</a></td>
+            <td class="small">{{ stale.reapply }} need the rules re-applied, {{ stale.regenerate }} need the model again. See the banner above.</td>
+        </tr>
+    {% endif %}
+    </tbody>
+</table>
+</div>
+<p class="small text-body-secondary">
+    <i class="bi bi-check-circle-fill state-done" aria-hidden="true"></i> done &middot;
+    <i class="bi bi-exclamation-circle-fill state-attention" aria-hidden="true"></i> needs attention &middot;
+    <i class="bi bi-arrow-right-circle-fill state-todo" aria-hidden="true"></i> to do next &middot;
+    <i class="bi bi-circle state-later" aria-hidden="true"></i> not yet
+</p>
+{% else %}
+    <p class="text-body-secondary">No sites are set up yet. Run <code>python manage.py migrate ai_lab_dtraleigh --database=ai_lab</code>.</p>
+{% endif %}
+
+{# ============================================================================ happy path #}
+<h2 class="h4" id="happy-path">The happy path</h2>
+<p>
+    The tabs run left to right in this order, and their numbers are the step numbers below.
+    The first four steps clean up the tags; the rest suggest new ones. Clean up first: suggesting against a messy tag
+    list spreads the mess, and merges after that mean re-applying the rules.
+</p>
+<pre class="mermaid">
+flowchart TD
+    S1["1. Sync<br/>Posts tab"] --> S2["2. Decide the cleanup<br/>Cleanup tab"]
+    S2 --> S3["3. Dry run, then apply<br/>Apply tab"]
+    S3 --> S4["4. Check, or undo<br/>Change log"]
+    S4 --> S5["5. Describe districts, map place tags<br/>Districts tab"]
+    S5 --> S6["6. Add and tune rules<br/>Rules tab"]
+    S6 --> S7["7. Generate suggestions<br/>dtr_suggest, overnight"]
+    S7 --> S8["8. Build the answer key<br/>about 30 posts, by hand"]
+    S8 --> S9["9. Score the suggestions<br/>dtr_eval"]
+    S9 -->|"below the target"| S6
+    S9 -->|"good enough"| S10["10. Review and apply<br/>Phases 4 and 5, not built yet"]
+</pre>
+
+<div class="vstack gap-2">
+<div class="card step-card"><div class="card-body py-2">
+    <strong>1. Sync</strong> (<a href="{% url 'ai_lab_dtraleigh:posts' %}">Posts</a>). Click "Sync now", or run
+    <code>python manage.py dtr_sync --site {{ key }}</code>. The first sync reads every post; later ones only read new and
+    changed posts. Sync again whenever posts have been edited in WordPress.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>2. Decide the cleanup</strong> (<a href="{% url 'ai_lab_dtraleigh:cleanup' %}">Cleanup</a>). Click
+    "Find candidates". For each duplicate group, pick the tag to keep and its final name, then Merge or "Not duplicates".
+    Tick the renames you want and approve them. Decide which categories become tags. Nothing changes in WordPress yet.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>3. Dry run, then apply</strong> (<a href="{% url 'ai_lab_dtraleigh:apply' %}">Apply</a>). On live, take a
+    snapshot first: <code>python manage.py dtr_snapshot --site {{ key }}</code>. Run a dry run and read what it would send.
+    Then turn writes on and click "Apply to {{ site.name|default:'the site' }}".
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>4. Check, or undo</strong> (<a href="{% url 'ai_lab_dtraleigh:changes' %}">Change log</a>). Every apply is a
+    batch with a full record of what changed. Spot-check a few tag pages on the site. If something's wrong, open the batch,
+    dry-run the undo, then undo it.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>5. Districts</strong> (<a href="{% url 'ai_lab_dtraleigh:districts' %}">Districts</a>). Click
+    "Set up the districts" once, then write a good description for each district: they go into every prompt.
+    Map place tags to districts: <code>python manage.py dtr_districts --site {{ key }} --guess</code>, then confirm or
+    correct each guess. Each confirmed guess becomes an Implies rule.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>6. Rules</strong> (<a href="{% url 'ai_lab_dtraleigh:rules' %}">Rules</a>). Add Implies, Alias and Never
+    rules for what you know (and Guidance for the model, sparingly). Keep the prompt-changing edits, Guidance and
+    district descriptions, together, before the long run in step 7.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>7. Generate suggestions.</strong> Try a few from the Posts tab first (tick posts, then "Generate"), and read
+    their post pages. Then run them all, in tmux, while Mycroft is idle:
+    <code>python manage.py dtr_suggest --site {{ key }}</code>. At about {{ seconds_per_post }} seconds a post, all
+    {{ published }} published posts take {{ all_hours }}. Afterwards, retry any failures
+    with <code>--status error</code>.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>8. Build the answer key.</strong> On about 30 varied posts' pages, tick every tag the post should have, add
+    any missing ones by name, and save. Include untagged old posts, Pic of the Week posts and round-ups. This only saves
+    your answers in casa.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>9. Score.</strong> <code>python manage.py dtr_eval --site {{ key }} --rules on</code>. It suggests for each
+    answer-key post again and compares with your answers. If it falls short, go back to step 6: turn off rules that
+    misfire, then score again. Rule changes need only "Re-apply rules", not another long run.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>10. Review and apply</strong>, post by post: Phases 4 and 5, not built yet.
+</div></div>
+</div>
+
+{# ============================================================================ suggestions #}
+<h2 class="h4" id="suggestions">How suggestions are made</h2>
+<p>For each post, code finds what it can on its own, the model adds its picks, and then code applies your rules.</p>
+<pre class="mermaid">
+flowchart LR
+    POST["The post: title, text,<br/>image descriptions and file names,<br/>links to tag pages"] --> CODE["Code looks for"]
+    CODE --> LINK["links to tag pages"]
+    CODE --> ALIAS["Alias phrases"]
+    CODE --> MENTION["tag names mentioned"]
+    POST --> MODEL["The model picks from<br/>the tags offered to it,<br/>and may propose new ones"]
+    LINK --> MIX["Combine"]
+    ALIAS --> MIX
+    MENTION --> MIX
+    MODEL --> MIX
+    MIX --> IMPLIES["Implies rules add more,<br/>such as districts"]
+    IMPLIES --> NEVER["Never rules and<br/>category names are removed"]
+    NEVER --> OUT["The suggestion:<br/>each tag starts<br/>selected or not"]
+</pre>
+<p>Every suggested tag keeps its <strong>source</strong>, and the source decides whether it starts selected:</p>
+<div class="table-responsive">
+<table class="table table-sm">
+    <thead><tr><th scope="col">Source</th><th scope="col">Meaning</th><th scope="col">Starts</th></tr></thead>
+    <tbody>
+        <tr><td><code>rule</code></td><td>Added by an Implies rule from one of the post's tags, or from another selected suggestion.</td><td>selected</td></tr>
+        <tr><td><code>alias</code></td><td>An Alias rule's phrase is in the post.</td><td>selected</td></tr>
+        <tr><td><code>link</code></td><td>The post links to that tag's page.</td><td>selected</td></tr>
+        <tr><td><code>model</code></td><td>The model picked it from the tags offered.</td><td>selected</td></tr>
+        <tr><td><code>mention</code></td><td>The tag's name appears in the post, but nothing else backs it.</td><td>unselected</td></tr>
+        <tr><td><code>new</code></td><td>The model proposes a tag that doesn't exist yet.</td><td>unselected</td></tr>
+    </tbody>
+</table>
+</div>
+<ul class="small">
+    <li><strong>Held:</strong> when an Implies rule fires only because the model picked the trigger tag, the result starts
+        unselected. One wrong model pick then costs one wrong tag, not two.</li>
+    <li>The model's own district picks and its doubts about current tags ("flags") are hidden: in the first evaluation
+        they were right 6% and 8% of the time. Districts come only from confirmed rules.</li>
+    <li>On the Posts tab and a post's page, a filled chip <span class="badge rounded-pill dtr-chip dtr-chip-on">starts selected</span>,
+        an outlined one <span class="badge rounded-pill dtr-chip">starts unselected</span>, and a dashed one is a
+        <span class="badge rounded-pill dtr-chip dtr-chip-new">new tag</span>. Hover a chip for its reason.</li>
+    <li>Answers are capped at 4,096 tokens and a broken answer is retried once, so a model stuck repeating itself fails in
+        minutes rather than 15. A failed post keeps the tags code found.</li>
+</ul>
+
+{# ============================================================================ stale #}
+<h2 class="h4" id="stale">Stale suggestions: what goes out of date, and how to catch up</h2>
+<p>
+    Each suggestion remembers the post, the prompt, the rules and the post's tags it was made with. When any of those
+    changes, the suggestion is <strong>stale</strong>, and a yellow banner under the tabs says how many and what to do.
+    There are two kinds, and the difference matters because one takes seconds and the other takes hours:
+</p>
+<ul>
+    <li><strong>Needs re-applying</strong> ("rules changed", "tags changed"): code recalculates the rule-based tags from
+        the model's saved answer. Seconds for the whole site, no model calls: the banner's "Re-apply rules" button,
+        or <code>python manage.py dtr_suggest --site {{ key }} --reapply</code>.</li>
+    <li><strong>Needs the model again</strong> ("prompt changed", "post edited"):
+        <code>python manage.py dtr_suggest --site {{ key }} --status stale</code>. About {{ seconds_per_post }}
+        seconds a post: hours if the prompt changed, since that affects every post.</li>
+</ul>
+<pre class="mermaid">
+flowchart TD
+    C["You changed something"] --> Q{"What was it?"}
+    Q -->|"an Implies, Alias or Never rule,<br/>a confirmed district guess,<br/>an applied merge or rename"| R["Rules or tags changed:<br/>Re-apply rules.<br/>Seconds, no model."]
+    Q -->|"a Guidance rule,<br/>a district description,<br/>a renamed district tag"| P["Prompt changed:<br/>every post needs the model.<br/>dtr_suggest --status stale, hours."]
+    Q -->|"a post edited in WordPress,<br/>then synced"| E["Post edited:<br/>that post needs the model.<br/>dtr_suggest --status stale."]
+    Q -->|"cleanup decisions,<br/>the answer key"| N["Nothing goes stale"]
+</pre>
+<div class="table-responsive">
+<table class="table table-sm align-middle">
+    <thead><tr><th scope="col">Change</th><th scope="col">Where</th><th scope="col">Makes stale</th><th scope="col">Catch up with</th></tr></thead>
+    <tbody>
+        <tr><td>Add, turn off or delete an Implies, Alias or Never rule</td><td>Rules</td><td>the posts it affects</td><td>Re-apply rules</td></tr>
+        <tr><td>Confirm a district guess, or send one back to "To confirm"</td><td>Districts</td><td>the posts with that tag</td><td>Re-apply rules</td></tr>
+        <tr><td>Change "most districts per post"</td><td>Districts</td><td>every post</td><td>Re-apply rules</td></tr>
+        <tr><td>Apply a merge, rename or category conversion (or undo one)</td><td>Apply, Change log</td><td>the posts it touched</td><td>Re-apply rules</td></tr>
+        <tr class="table-warning"><td>Add, turn off or delete a Guidance rule</td><td>Rules</td><td>every post</td><td>the model, hours</td></tr>
+        <tr class="table-warning"><td>Edit a district's or the group's description, or add a district</td><td>Districts</td><td>every post</td><td>the model, hours</td></tr>
+        <tr class="table-warning"><td>Apply a merge or rename that renames a district's tag</td><td>Apply</td><td>every post</td><td>the model, hours</td></tr>
+        <tr><td>Edit a post in WordPress, then sync</td><td>WordPress, then Posts</td><td>that post</td><td>the model</td></tr>
+        <tr><td>Change a post's tags in WordPress, then sync</td><td>WordPress, then Posts</td><td>that post</td><td>Re-apply rules</td></tr>
+        <tr><td>Cleanup decisions, the answer key, guessing districts</td><td>Cleanup, post pages, Districts</td><td>nothing</td><td>&mdash;</td></tr>
+    </tbody>
+</table>
+</div>
+<p class="small">
+    The pages warn you: the prompt-changing actions ask before saving, and every change that makes suggestions stale
+    says so afterwards. Two changes aren't detected: editing the switches at the top of <code>tagging/suggest.py</code>
+    (run <code>dtr_suggest --reapply</code>, which re-applies every suggestion), and switching to another model (run
+    <code>dtr_suggest --status all --model …</code>).
+</p>
+<p class="small">
+    <strong>Tip:</strong> batch your prompt changes. Edit all the district descriptions and Guidance in one sitting,
+    check the result on a few posts with "Regenerate" on their pages, then do one overnight run.
+</p>
+
+{# ============================================================================ pages #}
+<h2 class="h4" id="pages">The pages, one by one</h2>
+
+<h3 class="h5" id="page-posts"><span class="badge text-bg-secondary me-1">1</span>Posts</h3>
+<p>Every post in casa's copy of the site, 50 to a page, with its categories, tags and suggestion.</p>
+<ul>
+    <li><strong>Sync now</strong> reads new and changed posts from WordPress. It's read-only. The first sync of a site
+        reads everything and takes a minute or more, so <code>dtr_sync</code> on the server is better for that one.</li>
+    <li><strong>Filters:</strong> title, status, category, year, "Has tag", suggestion state (not started, suggested,
+        stale, error), "Untagged only" and "Answer key only". Clicking a tag chip filters by that tag.</li>
+    <li><strong>Generate suggestions for the ticked posts</strong> asks the model for one post at a time, about 5&ndash;15
+        seconds each, and fills in each row as it goes. Use it for a handful of posts. For hundreds, use <code>dtr_suggest</code>.</li>
+    <li>A post's title opens its page in casa; the arrow opens it on the site; the pencil opens it in WordPress.</li>
+</ul>
+
+<h3 class="h5" id="page-post">A post's page</h3>
+<ul>
+    <li>The current tags, the suggestion (what starts selected and what doesn't), and a table of every suggested tag's
+        source and reason. "Left out" lists what the model said that was dropped, and why.</li>
+    <li><strong>Regenerate</strong> asks the model again for this post. <strong>Re-apply rules</strong> recalculates it
+        without the model.</li>
+    <li>"The prompt", "The model's raw answer" and "The text casa reads from this post" show exactly what went in and
+        came out, which is the first place to look when a suggestion is odd.</li>
+    <li><strong>Answer key</strong> (right-hand form): tick every tag this post should have, add others by name, and
+        save. It changes nothing on the site; <code>dtr_eval</code> scores suggestions against these answers.</li>
+</ul>
+
+<h3 class="h5" id="page-cleanup"><span class="badge text-bg-secondary me-1">2</span>Cleanup</h3>
+<p>Decisions only: nothing here changes WordPress until it's applied on the Apply tab.</p>
+<ul>
+    <li><strong>Find candidates</strong> looks for exact duplicates, likely typos, lowercase names, the planned district
+        renames and categories to turn into tags. <strong>Also ask the model</strong> adds groups the model thinks name
+        the same thing; it can take a minute.</li>
+    <li><strong>Duplicate groups</strong>, in tabs: To review, Later, Approved, Not duplicates, and Applied or undone.
+        For each group, choose the tag to keep and the name it should end up with, then Merge, "Not duplicates" or
+        Later. A warning appears when posts carry several of the group's tags, since they may be related rather
+        than duplicates.</li>
+    <li><strong>Merge other tags</strong> adds a group of your own, by name.</li>
+    <li><strong>Renames:</strong> edit the new names, tick them (the box in the header ticks them all) and approve.
+        "Rename another tag" adds one of your own. A rename also changes the tag's address, and the old one stops working.</li>
+    <li><strong>Categories to turn into tags:</strong> each post in the category gets a tag of the same name, and the
+        category is deleted. Choose a fallback category for posts that would be left with none, since WordPress requires one.</li>
+</ul>
+
+<h3 class="h5" id="page-apply"><span class="badge text-bg-secondary me-1">3</span>Apply</h3>
+<ul>
+    <li>Lists everything approved, with the posts each item changes and any problems (an item with a problem can't be ticked).</li>
+    <li><strong>Dry run</strong> reads WordPress and records what it would send, and sends nothing. <strong>Apply</strong>
+        appears only when writes are on, and asks before sending.</li>
+    <li>Each item becomes its own batch, so each can be undone on its own. Writes go about one post a second.</li>
+    <li>Before each write, casa reads the post again and keeps any tags added in WordPress since the last sync.</li>
+    <li>Items marked <i class="bi bi-exclamation-triangle text-warning" aria-label="warning"></i> rename a district's
+        tag, which changes the prompt: see <a href="#stale">stale suggestions</a>.</li>
+</ul>
+
+<h3 class="h5" id="page-changes"><span class="badge text-bg-secondary me-1">4</span>Change log</h3>
+<pre class="mermaid">
+flowchart LR
+    A["Approve on Cleanup"] --> B["Dry run on Apply"]
+    B --> C{"Does it look right?"}
+    C -->|"no"| A
+    C -->|"yes"| D["Apply: a batch<br/>writes to WordPress"]
+    D --> E["Change log:<br/>what changed, post by post"]
+    E --> F["Dry-run the undo"]
+    F --> G["Undo"]
+</pre>
+<ul>
+    <li>Every dry run, apply and undo is a <strong>batch</strong>, listed newest first. A batch's page shows each change,
+        post by post.</li>
+    <li>The page you're sent to after Apply runs the batches one after another. Keep it open. If it closes, open the
+        batch and click Continue: it picks up where it stopped.</li>
+    <li><strong>Undo</strong> always starts as a dry run of the undo, so you can read it first. Undoing a merge recreates
+        the deleted tags with their old names and addresses but new IDs, and rules, district members and answer-key
+        posts follow them.</li>
+</ul>
+
+<h3 class="h5" id="page-districts"><span class="badge text-bg-secondary me-1">5</span>Districts</h3>
+<ul>
+    <li><strong>Set up the districts</strong> (once) creates the six DRA districts with starter descriptions, four
+        starter Implies rules and Never rules for <code>video</code> and <code>blue</code>. District tags that don't
+        exist yet are created in WordPress only when an approved post first uses one.</li>
+    <li><strong>Descriptions</strong> go into every suggestion's prompt, and into district guessing. Editing one makes
+        every suggestion stale, so the page asks first.</li>
+    <li><strong>Map place tags:</strong> "Guess districts" asks the model about 25 tags per call, most-used first. For the
+        first big run, <code>dtr_districts --guess</code> is quicker. Then, under "To confirm", pick the right district (or
+        "No district") for each tag, tick it and save. Each district you confirm becomes an Implies rule.</li>
+    <li>Don't confirm topic tags (Apartments, Hotels, Art, Beer): a topic isn't in one district, and those rules were the
+        main source of wrong suggestions in the first evaluation.</li>
+</ul>
+
+<h3 class="h5" id="page-rules"><span class="badge text-bg-secondary me-1">6</span>Rules</h3>
+<div class="table-responsive">
+<table class="table table-sm">
+    <thead><tr><th scope="col">Kind</th><th scope="col">What it does</th><th scope="col">Example</th><th scope="col">After a change</th></tr></thead>
+    <tbody>
+        <tr><td>Implies</td><td>A post with the first tag also gets the second. Chains are followed.</td><td>The Dillon &rArr; Warehouse District</td><td>Re-apply</td></tr>
+        <tr><td>Alias</td><td>If the phrase is in the post, the tag is suggested.</td><td>"RUS Bus" &rArr; Union Station</td><td>Re-apply</td></tr>
+        <tr><td>Never</td><td>The tag is never suggested. Category names never are either.</td><td>video</td><td>Re-apply</td></tr>
+        <tr class="table-warning"><td>Guidance</td><td>A sentence added to the model's instructions.</td><td>"Prefer Transit over Bus."</td><td>The model, hours</td></tr>
+    </tbody>
+</table>
+</div>
+<p class="small">Turn a rule off rather than deleting it while you're testing; <code>dtr_eval</code> lists every Implies
+    rule that fired with how often it was right, worst first.</p>
+
+{# ============================================================================ edge cases #}
+<h2 class="h4" id="edge-cases">Edge cases and problems</h2>
+<dl>
+    <dt>"DRY RUN" in the header, and no Apply button</dt>
+    <dd>Writes are off (<code>DTR_WP_WRITES_ENABLED=False</code> in <code>.env</code>). Everything else still works.
+        Turn writes on only while applying, then off again.</dd>
+
+    <dt>Dev or live?</dt>
+    <dd>The switcher at the top right picks the site, and the header says DEV or LIVE. Rules, districts, the answer key
+        and suggestions all belong to one site; work done on dev doesn't carry over to live.</dd>
+
+    <dt>A batch stopped part-way</dt>
+    <dd>Its items can't be applied again until it's finished or undone. Open it from the Change log (or the warning on
+        Apply) and click Continue, or undo it. <code>dtr_apply --batch N</code> resumes it from the shell.</dd>
+
+    <dt>Someone edited tags in WordPress after the last sync</dt>
+    <dd>Apply reads each post again just before writing and keeps tags added since. Sync afterwards so casa's copy
+        matches.</dd>
+
+    <dt>A page times out</dt>
+    <dd>The web server gives up after about a minute. Long work belongs in the commands: <code>dtr_sync</code> for a
+        first sync, <code>dtr_apply</code> for big batches, <code>dtr_districts --guess</code> and <code>dtr_suggest</code>
+        for model work.</dd>
+
+    <dt>The model fails or times out on a post</dt>
+    <dd>The post keeps the tags code found and shows an error. Retry with <code>dtr_suggest --status error</code>. If the
+        same posts fail every time, open one and read "The model's raw answer". "The model call failed" on every
+        post means Ollama is down, or the model isn't installed (<code>ollama list</code>).</dd>
+
+    <dt>A long run was interrupted</dt>
+    <dd>Each suggestion is saved as soon as it's made. Run the same command again and it carries on.</dd>
+
+    <dt>Scores move between two <code>dtr_eval</code> runs with nothing changed</dt>
+    <dd>The model doesn't answer exactly the same each time, and 33 posts is a small sample: a few points either way is
+        noise. To compare two settings fairly, score both on the same answers, as
+        <code>--model-implies both</code> does.</dd>
+
+    <dt>A tag you want is never suggested</dt>
+    <dd>Check it isn't a Never rule or named like a category. The model only sees tags used on at least three posts, or
+        mentioned in the post; an Alias rule gets a rare tag suggested.</dd>
+
+    <dt>A suggested tag doesn't exist yet</dt>
+    <dd>New tags (dashed chips) and districts that don't exist yet are created in WordPress only when an approved post
+        first uses them. Nothing creates them today.</dd>
+</dl>
+
+{# ============================================================================ commands #}
+<h2 class="h4" id="commands">Commands</h2>
+<p>
+    Run these on emo-server, from <code>~/workspace/casa</code> with the virtualenv active. Every one needs
+    <code>--site live</code> or <code>--site dev</code>. Long ones belong in tmux:
+    <code>tmux new -s dtr</code>, run the command, then <kbd>Ctrl</kbd>+<kbd>b</kbd> <kbd>d</kbd> to leave it running.
+</p>
+<div class="table-responsive">
+<table class="table table-sm">
+    <thead><tr><th scope="col">Command</th><th scope="col">Does</th><th scope="col">Writes to WordPress?</th><th scope="col">Step</th></tr></thead>
+    <tbody>
+        <tr><td><a href="#cmd-dtr_wp_check"><code>dtr_wp_check</code></a></td><td>Checks the connection and the plugin</td><td>only with <code>--write-test</code>, on dev</td><td>setup</td></tr>
+        <tr><td><a href="#cmd-dtr_sync"><code>dtr_sync</code></a></td><td>Copies posts, tags and categories into casa</td><td>no</td><td>1</td></tr>
+        <tr><td><a href="#cmd-dtr_snapshot"><code>dtr_snapshot</code></a></td><td>Saves the site's tags and categories to a file</td><td>no</td><td>before 3</td></tr>
+        <tr><td><a href="#cmd-dtr_find_duplicates"><code>dtr_find_duplicates</code></a></td><td>Finds cleanup candidates</td><td>no</td><td>2</td></tr>
+        <tr><td><a href="#cmd-dtr_apply"><code>dtr_apply</code></a></td><td>Applies or undoes the cleanup</td><td>yes, with <code>--commit</code></td><td>3&ndash;4</td></tr>
+        <tr><td><a href="#cmd-dtr_districts"><code>dtr_districts</code></a></td><td>Sets up districts and guesses place tags' districts</td><td>no</td><td>5</td></tr>
+        <tr><td><a href="#cmd-dtr_suggest"><code>dtr_suggest</code></a></td><td>Generates or re-applies suggestions</td><td>no</td><td>7</td></tr>
+        <tr><td><a href="#cmd-dtr_eval"><code>dtr_eval</code></a></td><td>Scores suggestions against the answer key</td><td>no</td><td>9</td></tr>
+    </tbody>
+</table>
+</div>
+
+<h3 class="h5" id="cmd-dtr_wp_check"><code>dtr_wp_check</code></h3>
+<p>Checks that casa can reach WordPress as the <code>casa-tagger</code> account, that the casa Tagger plugin is
+    active, and that the account can do only what it should. Never prints the password.
+    <strong>When:</strong> after setting up a site, after changing its application password, and before the first writes.</p>
+<table class="table table-sm"><tbody>
+    <tr><td class="text-nowrap"><code>--sign-in-probes</code></td><td>Also checks that the account can't sign in through <code>wp-login.php</code> or XML-RPC. Off by default, since live's Wordfence watches sign-ins.</td></tr>
+    <tr><td class="text-nowrap"><code>--write-test</code></td><td>Dev only, with writes on: changes a post's tags and puts them back. Checks first that casa's database is migrated.</td></tr>
+</tbody></table>
+<pre class="cmd">python manage.py dtr_wp_check --site {{ key }}
+python manage.py dtr_wp_check --site dev --write-test</pre>
+
+<h3 class="h5" id="cmd-dtr_sync"><code>dtr_sync</code></h3>
+<p>Copies the site's posts, tags and categories from WordPress into casa. Read-only. After the first run, it reads only
+    new and changed posts. <strong>When:</strong> before cleaning up or suggesting, and after posts are edited in WordPress.
+    Edited posts then show as stale.</p>
+<table class="table table-sm"><tbody>
+    <tr><td class="text-nowrap"><code>--full</code></td><td>Reads every post again, not only changed ones.</td></tr>
+    <tr><td class="text-nowrap"><code>--verify</code></td><td>Afterwards, compares casa's counts with WordPress's own.</td></tr>
+</tbody></table>
+<pre class="cmd">python manage.py dtr_sync --site {{ key }}
+python manage.py dtr_sync --site {{ key }} --full --verify</pre>
+
+<h3 class="h5" id="cmd-dtr_snapshot"><code>dtr_snapshot</code></h3>
+<p>Saves every post's tags and categories, plus the tag and category lists, to a JSON file. Read-only, and read from
+    WordPress itself rather than casa's copy. <strong>When:</strong> before each batch of writes to live, as a record of
+    how the site was.</p>
+<table class="table table-sm"><tbody>
+    <tr><td class="text-nowrap"><code>--output PATH</code></td><td>Where to write it. Default: <code>dtraleigh_snapshots/&lt;site&gt;-&lt;time&gt;.json</code> in casa's folder.</td></tr>
+</tbody></table>
+<pre class="cmd">python manage.py dtr_snapshot --site {{ key }}</pre>
+
+<h3 class="h5" id="cmd-dtr_find_duplicates"><code>dtr_find_duplicates</code></h3>
+<p>The same as "Find candidates" on Cleanup: proposes duplicate groups, renames and category conversions from casa's
+    copy. Adds them to Cleanup's lists; writes nothing to WordPress. <strong>When:</strong> after a sync, or when the
+    model pass would be too slow for the page.</p>
+<table class="table table-sm"><tbody>
+    <tr><td class="text-nowrap"><code>--model</code></td><td>Also asks the model for groups that name the same thing.</td></tr>
+</tbody></table>
+<pre class="cmd">python manage.py dtr_find_duplicates --site {{ key }} --model</pre>
+
+<h3 class="h5" id="cmd-dtr_apply"><code>dtr_apply</code></h3>
+<p>Applies the approved merges, renames and category conversions, or undoes a batch, exactly as the Apply and Change
+    log pages do. <strong>A dry run unless <code>--commit</code></strong>, which also needs writes on. Each item is its
+    own batch in the change log. <strong>When:</strong> for big batches that would outlast a browser, or to resume or undo
+    from the shell.</p>
+<table class="table table-sm"><tbody>
+    <tr><td class="text-nowrap"><code>--commit</code></td><td>Write to WordPress. Without it, a dry run.</td></tr>
+    <tr><td class="text-nowrap"><code>--batch N</code></td><td>Run or resume batch N, as it was created.</td></tr>
+    <tr><td class="text-nowrap"><code>--undo N</code></td><td>Undo batch N (a dry run of the undo unless <code>--commit</code>).</td></tr>
+</tbody></table>
+<pre class="cmd">python manage.py dtr_apply --site {{ key }}                 # dry run of everything approved
+python manage.py dtr_apply --site {{ key }} --commit
+python manage.py dtr_apply --site {{ key }} --undo 12 --commit</pre>
+
+<h3 class="h5" id="cmd-dtr_districts"><code>dtr_districts</code></h3>
+<p>Sets up the Districts group, and has the model guess which district each place tag belongs to. Guesses are only
+    proposals: confirm them on Districts. Writes nothing to WordPress. <strong>When:</strong> step 5, and again after
+    improving the descriptions.</p>
+<table class="table table-sm"><tbody>
+    <tr><td class="text-nowrap"><code>--setup</code></td><td>Creates the six districts and the starter rules. Safe to run again.</td></tr>
+    <tr><td class="text-nowrap"><code>--guess</code></td><td>Guesses for every tag not looked at yet, most-used first, 25 per model call.</td></tr>
+    <tr><td class="text-nowrap"><code>--limit N</code></td><td>With <code>--guess</code>: at most N tags.</td></tr>
+    <tr><td class="text-nowrap"><code>--redo</code></td><td>With <code>--guess</code>: first deletes the guesses still "To confirm", so they're made again. Confirmed and "No district" ones are kept.</td></tr>
+    <tr><td class="text-nowrap"><code>--model NAME</code></td><td>Another Ollama model instead of <code>DTR_TAGGER_MODEL</code>.</td></tr>
+</tbody></table>
+<pre class="cmd">python manage.py dtr_districts --site {{ key }} --setup --guess
+python manage.py dtr_districts --site {{ key }} --guess --redo</pre>
+
+<h3 class="h5" id="cmd-dtr_suggest"><code>dtr_suggest</code></h3>
+<p>Generates suggestions in bulk, or re-applies the rules to them. Writes only to casa. Untagged posts go first, then
+    newest first. Each suggestion is saved as it's made, so <kbd>Ctrl</kbd>+<kbd>C</kbd> is safe and running it again
+    carries on. It ends with an error if any post failed. Only published posts, unless <code>--any-status</code>.
+    <strong>When:</strong> step 7, after a prompt change, and to retry failures.</p>
+<table class="table table-sm"><tbody>
+    <tr><td class="text-nowrap"><code>--status untouched</code></td><td>The default: posts with no suggestion yet.</td></tr>
+    <tr><td class="text-nowrap"><code>--status stale</code></td><td>Posts whose suggestion needs the model again (post edited or prompt changed). Rule-only staleness is left to <code>--reapply</code>.</td></tr>
+    <tr><td class="text-nowrap"><code>--status error</code></td><td>Posts whose last try failed.</td></tr>
+    <tr><td class="text-nowrap"><code>--status all</code></td><td>Every post, whatever its state.</td></tr>
+    <tr><td class="text-nowrap"><code>--reapply</code></td><td>Re-applies the current rules to every suggestion, from the model's saved answers. Seconds; no model calls. Ignores the other options.</td></tr>
+    <tr><td class="text-nowrap"><code>--limit N</code></td><td>Stop after N posts. <code>--limit 20</code> is a good first, measured run.</td></tr>
+    <tr><td class="text-nowrap"><code>--post WP_ID</code></td><td>Only this WordPress post ID, whatever its state. Repeat for more.</td></tr>
+    <tr><td class="text-nowrap"><code>--untagged</code></td><td>Only posts with no tags.</td></tr>
+    <tr><td class="text-nowrap"><code>--any-status</code></td><td>Include drafts, scheduled and private posts.</td></tr>
+    <tr><td class="text-nowrap"><code>--model NAME</code></td><td>Another Ollama model instead of <code>DTR_TAGGER_MODEL</code>.</td></tr>
+</tbody></table>
+<pre class="cmd">python manage.py dtr_suggest --site {{ key }} --limit 20       # measure first
+python manage.py dtr_suggest --site {{ key }}                  # everything without a suggestion (overnight)
+python manage.py dtr_suggest --site {{ key }} --status stale   # after a prompt change
+python manage.py dtr_suggest --site {{ key }} --status error   # retry failures
+python manage.py dtr_suggest --site {{ key }} --reapply        # after rule changes (seconds)</pre>
+
+<h3 class="h5" id="cmd-dtr_eval"><code>dtr_eval</code></h3>
+<p>Runs the suggester afresh on every answer-key post, as each post was when you marked it, and compares with your
+    answers. Saves nothing. <strong>When:</strong> step 9, after tuning rules, and before changing the model or prompt.</p>
+<ul class="small">
+    <li><strong>Pre-selected precision:</strong> of the tags that would start selected, how many you kept. This decides
+        how quick review is.</li>
+    <li><strong>Pre-selected recall:</strong> of the tags you added, how many started selected.</li>
+    <li><strong>By source</strong> and <strong>Implies rules that fired</strong> show what's right and wrong, so you know
+        which rules to turn off.</li>
+</ul>
+<table class="table table-sm"><tbody>
+    <tr><td class="text-nowrap"><code>--rules on|off|both</code></td><td>With your rules, without them, or both. Default: on.</td></tr>
+    <tr><td class="text-nowrap"><code>--model-implies selected|held|both</code></td><td>Whether a tag implied only through a model pick starts selected or held. "both" scores each on the same model answers. Default: the current setting.</td></tr>
+    <tr><td class="text-nowrap"><code>--model NAME</code></td><td>An installed Ollama model. Repeat to compare several.</td></tr>
+    <tr><td class="text-nowrap"><code>--prompt VERSION</code></td><td>A prompt version. Repeat to compare.</td></tr>
+    <tr><td class="text-nowrap"><code>--posts</code></td><td>Also print each post: what was pre-selected, what wasn't, and "x" for tags your answer didn't add.</td></tr>
+    <tr><td class="text-nowrap"><code>--limit N</code></td><td>Only the first N answer-key posts.</td></tr>
+    <tr><td class="text-nowrap"><code>--json PATH</code></td><td>Also write the full results to a file.</td></tr>
+</tbody></table>
+<pre class="cmd">python manage.py dtr_eval --site {{ key }} --rules on --posts
+python manage.py dtr_eval --site {{ key }} --model llama3.1:8b --model qwen2.5:7b</pre>
+
+<h3 class="h5">Deploying changes</h3>
+<p class="small">After pulling: <code>python manage.py makemigrations ai_lab_dtraleigh</code> (it should report no changes),
+    <code>python manage.py migrate ai_lab_dtraleigh --database=ai_lab</code> (a plain <code>migrate</code> doesn't
+    create this app's tables), <code>sudo systemctl restart gunicorn-casa</code>, then
+    <code>python manage.py test ai_lab_dtraleigh --keepdb</code>.</p>
+
+{# ============================================================================ settings #}
+<h2 class="h4" id="settings">Settings and safety</h2>
+<div class="table-responsive">
+<table class="table table-sm">
+    <thead><tr><th scope="col">Setting (in <code>.env</code>)</th><th scope="col">What it does</th><th scope="col">Now</th></tr></thead>
+    <tbody>
+        <tr><td><code>DTR_WP_WRITES_ENABLED</code></td><td>Allows writes to WordPress. Off: dry runs only, and the header says DRY RUN.</td><td>{% if writes_enabled %}<span class="badge text-bg-warning">on</span>{% else %}<span class="badge text-bg-success">off</span>{% endif %}</td></tr>
+        <tr><td><code>DTR_TAGGER_MODEL</code></td><td>The Ollama model for suggestions and guesses. Defaults to Mycroft's model.</td><td></td></tr>
+        <tr><td><code>OLLAMA_TIMEOUT</code></td><td>Seconds before a model call gives up. Default 900.</td><td></td></tr>
+        <tr><td><code>DTR_LIVE_WP_USER</code>, <code>DTR_LIVE_WP_APP_PASSWORD</code> (and <code>DTR_DEV_…</code>)</td><td>The WordPress account. Only ever in <code>.env</code>, never in the database or on a page.</td><td></td></tr>
+    </tbody>
+</table>
+</div>
+<p class="small">Switches in <code>ai_lab_dtraleigh/tagging/suggest.py</code>: <code>PRESELECT</code> (which sources
+    start selected), <code>HOLD_MODEL_IMPLIED</code>, <code>SHOW_INFERRED</code>, <code>SHOW_FLAGS</code> and
+    <code>MAX_ANSWER_TOKENS</code>. After changing one, run <code>dtr_suggest --reapply</code>.</p>
+<p class="small">The WordPress account (<code>casa-tagger</code>) can only change tags and categories, can sign in only
+    with its application password, and can't change post content, which the plugin protects during tag updates.</p>
+
+{# ============================================================================ glossary #}
+<h2 class="h4" id="glossary">Glossary</h2>
+<dl class="row small">
+    <dt class="col-sm-3">Answer key</dt><dd class="col-sm-9">About 30 posts you tagged by hand, used only to score suggestions.</dd>
+    <dt class="col-sm-3">Batch</dt><dd class="col-sm-9">One applied (or dry-run, or undo) item in the change log, with every change it made.</dd>
+    <dt class="col-sm-3">Dry run</dt><dd class="col-sm-9">Reads WordPress and records what it would send, and sends nothing.</dd>
+    <dt class="col-sm-3">Held</dt><dd class="col-sm-9">A rule's tag that starts unselected because only the model picked the tag that triggered it.</dd>
+    <dt class="col-sm-3">Pre-selected</dt><dd class="col-sm-9">A suggested tag that starts ticked in review.</dd>
+    <dt class="col-sm-3">Precision</dt><dd class="col-sm-9">Of the tags pre-selected, the share you'd keep.</dd>
+    <dt class="col-sm-3">Recall</dt><dd class="col-sm-9">Of the tags you'd add, the share that was pre-selected.</dd>
+    <dt class="col-sm-3">Re-apply</dt><dd class="col-sm-9">Recalculate suggestions with the current rules from the model's saved answers: seconds, no model.</dd>
+    <dt class="col-sm-3">Regenerate</dt><dd class="col-sm-9">Ask the model again: seconds a post, hours for the site.</dd>
+    <dt class="col-sm-3">Stale</dt><dd class="col-sm-9">A suggestion made with an older prompt, older rules, or an older version of the post or its tags.</dd>
+    <dt class="col-sm-3">Sync</dt><dd class="col-sm-9">Copy the site's posts, tags and categories into casa. Read-only.</dd>
+</dl>
+
+</div>
+</div>
+{% endwith %}
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+    if (window.mermaid) {
+        mermaid.initialize({ startOnLoad: true, theme: 'neutral', securityLevel: 'strict', flowchart: { curve: 'basis' } });
+    }
+</script>
+{% endblock %}

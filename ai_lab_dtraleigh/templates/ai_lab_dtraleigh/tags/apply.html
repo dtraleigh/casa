@@ -12,6 +12,14 @@
     added there since the last sync.
     A <strong>dry run</strong> reads WordPress and records what it would send, but sends nothing.
 </p>
+<div class="border rounded p-2 small mb-3">
+    <i class="bi bi-arrow-repeat me-1 text-primary" aria-hidden="true"></i>
+    <strong>After a real apply, suggestions go out of date.</strong> The posts' tags change, and rules move to the tags
+    you keep. "Re-apply rules" catches the suggestions up in seconds, without the model.
+    Items marked <i class="bi bi-exclamation-triangle text-warning" aria-label="warning"></i> rename a district's tag.
+    District names are in every suggestion's prompt, so after one of those, every suggestion needs the model again
+    (<code>dtr_suggest --site {{ site.key }} --status stale</code>, hours).
+</div>
 
 {% if stopped %}
     <div class="alert alert-warning">
@@ -47,6 +55,7 @@
                         {% if p.keeper and p.final_name != p.keeper.name %}Renames "{{ p.keeper.name }}" to "{{ p.final_name }}". {% endif %}
                         {% if p.new_slug %}New address: /tag/{{ p.new_slug }}/ (was /tag/{{ p.keeper.slug }}/). {% endif %}
                         {% for problem in p.problems %}<div class="text-danger">{{ problem }}</div>{% endfor %}
+                        {% if p.changes_prompt %}<div class="text-warning-emphasis"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>Renames a district's tag: afterwards every suggestion needs the model again.</div>{% endif %}
                     </td>
                 </tr>
             {% endfor %}

@@ -126,6 +126,7 @@ def posts_view(request):
     if filters['q']:
         posts = posts.filter(title__icontains=filters['q'])
     engine = Engine(site)
+    request.dtr_engine = engine     # the tabs' "out of date" banner reuses it
     current = Suggestion.objects.filter(post=OuterRef('pk'), is_current=True)
     if filters['suggestion'] == 'none':
         posts = posts.filter(~Exists(current))

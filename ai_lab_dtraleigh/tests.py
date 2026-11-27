@@ -1931,3 +1931,102 @@ class Phase3CommandTests(Phase3TestCase):
             out = self.call('dtr_districts', '--site', 'dev', '--guess', '--redo')
         self.assertIn(f'Deleted {len(guesses) - 1} unconfirmed', out)
         self.assertEqual(GroupGuess.objects.get(tag_wp_id=kept).status, GroupGuess.DISMISSED)
+
+
+# -- The Guide tab, the tab order and the "out of date" warnings ---------------------
+
+from ai_lab_dtraleigh.tagging.staleness import PROMPT, RULES, ChangeWatch, stale_summary  # noqa: E402
+from ai_lab_dtraleigh.views_cleanup import _mark_prompt_changes  # noqa: E402
+
+
+class GuideAndStaleWarningTests(Phase3TestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(get_user_model().objects.create_user('staff', is_staff=True))
+
+    def suggest_once(self):
+        return generate(self.fresh(self.post), complete=self.fake(self.answer(tags=['Union Station'])))
+
+    def test_guide_renders_with_progress_diagrams_and_commands(self):
+        response = self.client.get(reverse('ai_lab_dtraleigh:guide'))
+        self.assertContains(response, 'class="mermaid"')
+        self.assertContains(response, 'id="happy-path"')
+        self.assertContains(response, 'python manage.py dtr_suggest --site dev --status stale')
+        for command in ('dtr_wp_check', 'dtr_sync', 'dtr_snapshot', 'dtr_find_duplicates', 'dtr_apply',
+                        'dtr_districts', 'dtr_suggest', 'dtr_eval'):
+            self.assertContains(response, f'id="cmd-{command}"')
+        self.assertEqual([s['number'] for s in response.context['progress']], list(range(1, 9)))
+        self.client.force_login(get_user_model().objects.create_user('someone'))
+        self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:guide')).status_code, 403)
+
+    def test_tabs_follow_the_workflow(self):
+        html = self.client.get(reverse('ai_lab_dtraleigh:cleanup')).content.decode()
+        html = html[html.index('dtr-tabs'):]       # the site's top menu links to Posts too
+        order = ['guide', 'posts', 'cleanup', 'apply', 'changes', 'districts', 'rules']
+        positions = [html.index(f'href="{reverse(f"ai_lab_dtraleigh:{name}")}"') for name in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('Step 2:', html)
+        self.assertIn('Next: Apply', html)
+
+    def test_stale_summary_tells_reapply_from_regenerate(self):
+        self.suggest_once()
+        self.assertEqual((stale_summary(self.site).reapply, stale_summary(self.site).regenerate), (0, 0))
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=2, target_wp_id=6,
+                               target_name='Warehouse District')
+        summary = stale_summary(self.site)
+        self.assertEqual((summary.suggestions, summary.reapply, summary.regenerate), (1, 1, 0))
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:posts')), 'only needs the rules re-applied')
+        TagRule.objects.create(site=self.site, rule_type=TagRule.GUIDANCE, text='Prefer Transit over Bus.')
+        summary = stale_summary(self.site)
+        self.assertEqual((summary.reapply, summary.regenerate), (0, 1))
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:rules')), '--status stale')
+
+    def test_the_banner_button_reapplies_and_goes_back(self):
+        suggestion = self.suggest_once()
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=2, target_wp_id=6,
+                               target_name='Warehouse District')
+        back = reverse('ai_lab_dtraleigh:rules')
+        response = self.client.post(reverse('ai_lab_dtraleigh:reapply'), {'next': back})
+        self.assertRedirects(response, back)
+        suggestion.refresh_from_db()
+        self.assertEqual(suggestion.rules_hash, Engine(self.site).rules_hash)
+        self.assertEqual(stale_summary(self.site).total, 0)
+
+    def test_changes_say_what_they_made_stale(self):
+        url = reverse('ai_lab_dtraleigh:rules')
+        add = {'action': 'add', 'rule_type': 'implies', 'source': 'Union Station', 'target': 'Warehouse District'}
+        self.assertNotContains(self.client.post(url, add, follow=True), 'This changed')   # no suggestions yet
+        self.suggest_once()
+        add['target'] = 'Moore Square'
+        self.assertContains(self.client.post(url, add, follow=True), 'brings them up to date in seconds')
+        guidance = {'action': 'add', 'rule_type': 'guidance', 'text': 'Prefer Transit over Bus.'}
+        self.assertContains(self.client.post(url, guidance, follow=True), 'This changed the prompt')
+
+    def test_change_watch_kinds(self):
+        district_tools.setup_districts(self.site)
+        watch = ChangeWatch(self.site)
+        self.assertIsNone(watch.changed())
+        TagRule.objects.create(site=self.site, rule_type=TagRule.NEVER, target_wp_id=12, target_name='Tiny Spot')
+        self.assertEqual(watch.changed(), RULES)
+        member = district_tools.districts_group(self.site).members.first()
+        member.description = member.description + ' More detail.'
+        member.save()
+        self.assertEqual(watch.changed(), PROMPT)
+
+    def test_prompt_changing_forms_ask_first(self):
+        district_tools.setup_districts(self.site)
+        self.suggest_once()
+        html = self.client.get(reverse('ai_lab_dtraleigh:districts')).content.decode()
+        self.assertIn('data-dtr-confirm="prompt"', html)
+        self.assertIn('data-dtr-watch', html)
+        self.assertIn('All 1 suggestions will be stale', html)
+        rules_html = self.client.get(reverse('ai_lab_dtraleigh:rules')).content.decode()
+        self.assertIn('data-dtr-confirm-value="guidance"', rules_html)
+
+    def test_apply_flags_merges_that_rename_a_district_tag(self):
+        district_tools.setup_districts(self.site)       # Warehouse District is tag 6
+        renaming = SimpleNamespace(merge=SimpleNamespace(tag_wp_ids=[6, 14], final_name='Warehouse District (new)'))
+        keeping = SimpleNamespace(merge=SimpleNamespace(tag_wp_ids=[6, 14], final_name='Warehouse District'))
+        other = SimpleNamespace(merge=SimpleNamespace(tag_wp_ids=[11, 12], final_name='Citrix'))
+        _mark_prompt_changes(self.site, [renaming, keeping, other])
+        self.assertEqual([renaming.changes_prompt, keeping.changes_prompt, other.changes_prompt], [True, False, False])

@@ -22,6 +22,14 @@
     - answers are capped at 4,096 tokens and retried once.
   - Because the prompt changed during the rule tweaks, a final regenerate of all posts was started on 2026-11-27.
   - The 141 app tests pass on the server.
+- **UI pass before Phase 4 (built 2026-11-27, not deployed yet).**
+  - **A Guide tab, leftmost:** how the tool works, this site's progress on the happy path, five Mermaid diagrams, every page, edge cases, every command with its options, settings and a glossary.
+  - **Tabs in workflow order:** Guide · 1 Posts · *Clean up tags:* 2 Cleanup, 3 Apply, 4 Change log · *Suggest tags:* 5 Districts, 6 Rules. A line under the tabs gives the step, what the page is for, and the previous and next steps.
+  - **Stale warnings:**
+    - a banner under the tabs counts the out-of-date suggestions, splits them into "re-apply" and "needs the model", and has a "Re-apply rules" button;
+    - changes that alter the prompt (Guidance rules, district descriptions, adding a district) ask before saving;
+    - every change says afterwards what it made stale;
+    - Apply flags merges that rename a district's tag.
 - **Phase 4 waits for your go.**
 - Revision 2 added your first answers: duplicates are merged before enrichment, districts follow the Downtown Raleigh Alliance (DRA), WordPress gets a custom role plugin, modified dates may change, suggestions may run overnight, and dtraleigh.com is the only site.
 - Revision 3: district tags are named "… District", a post can have several districts, redirects are dropped, and the role of categories is under discussion.
@@ -138,6 +146,8 @@ ai_lab_dtraleigh/
 ├── templates/ai_lab_dtraleigh/
 │   ├── index.html              # DTRaleigh AI Tools landing page
 │   └── tags/
+│       ├── _nav.html           # the tabs in workflow order, the step line, the stale banner
+│       ├── guide.html          # the Guide tab
 │       ├── posts.html          # main review table
 │       ├── post.html           # one post: its suggestion, the prompt, and the answer-key form
 │       ├── cleanup.html        # duplicate groups, merges, renames
@@ -154,6 +164,8 @@ ai_lab_dtraleigh/
 ├── views.py                    # thin: web concerns only (Phase 1 pages)
 ├── views_cleanup.py            # Phase 2 pages: cleanup, apply, change log
 ├── views_suggest.py            # Phase 3 pages: rules, districts, one post
+├── views_guide.py              # the Guide tab, and the banner's "Re-apply rules" button
+├── templatetags/dtr_nav.py     # tab order and step text, in one place
 ├── urls.py                     # /dtraleigh/
 ├── tools.py                    # list of tools shown on the landing page
 ├── wordpress/
@@ -170,6 +182,7 @@ ai_lab_dtraleigh/
 │   ├── candidates.py           # mentions in the text, and which existing tags the model may choose from
 │   ├── prompts.py
 │   ├── suggest.py              # runs the pipeline for one post; re-apply rules; stale checks
+│   ├── staleness.py            # counts stale suggestions; the warnings shown before and after changes
 │   ├── districts.py            # sets up the Districts group; guesses districts for place tags
 │   ├── evaluate.py             # scores suggestions against the answer key
 │   └── apply.py                # runs batches (write, log), and undo
@@ -214,7 +227,9 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 |---|---|---|
 | GET | `/dtraleigh/` | DTRaleigh AI Tools landing page |
 | POST | `/dtraleigh/site/` | Switch between live and dev (remembered for the session) |
+| GET | `/dtraleigh/tags/guide/` | The Guide: how the tool works, this site's progress, every page and command |
 | GET | `/dtraleigh/tags/` | Posts table: filter, review, approve |
+| POST | `/dtraleigh/tags/reapply/` | The stale banner's "Re-apply rules" button: re-applies the rules to suggestions whose rules or tags changed |
 | GET/POST | `/dtraleigh/tags/cleanup/` | Duplicate groups, merges and renames |
 | GET | `/dtraleigh/tags/groups/` | Group review |
 | GET | `/dtraleigh/tags/new-tags/` | New-tag inbox |

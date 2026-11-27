@@ -34,7 +34,7 @@
             {% if site.last_synced_at %}Synced {{ site.last_synced_at|timesince }} ago{% else %}Never synced{% endif %}
         </span>
         <button type="submit" class="btn btn-sm btn-outline-primary"
-                title="Read new and changed posts from {{ site.name }}. Writes nothing to WordPress.">
+                title="Read new and changed posts from {{ site.name }}. Writes nothing to WordPress. A post edited in WordPress since its suggestion was made then shows as stale.">
             <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Sync now
         </button>
     </form>

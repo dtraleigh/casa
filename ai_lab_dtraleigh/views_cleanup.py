@@ -15,6 +15,7 @@ from django.views.decorators.http import require_POST
 from ai_lab_dtraleigh.models import (
     CategoryConversion, Change, ChangeBatch, MissingCredentials, TagMerge, TagRule, WPCategory, WPPost, WPTag,
 )
+from ai_lab_dtraleigh.tagging import districts as district_tools
 from ai_lab_dtraleigh.tagging import duplicates
 from ai_lab_dtraleigh.tagging.apply import WEB_TIME_BUDGET, BatchError, plan_undo, run_batch
 from ai_lab_dtraleigh.tagging.merge import (
@@ -262,7 +263,18 @@ def _apply_items(site):
         batch = _active_real_batch(conversion=conversion)
         (stopped.append(batch) if batch else conversions.append(preview_conversion(conversion)))
     merges.sort(key=lambda p: (p.merge.is_rename, p.merge.pk))
+    _mark_prompt_changes(site, merges)
     return merges, conversions, stopped
+
+
+def _mark_prompt_changes(site, merges):
+    """Flag merges that change a district tag's name. District names are in every suggestion's prompt,
+    so applying one of these makes every suggestion need the model again."""
+    group = district_tools.districts_group(site)
+    member_ids = set(group.members.exclude(tag_wp_id=None).values_list('tag_wp_id', flat=True)) if group else set()
+    names = dict(WPTag.objects.filter(site=site, wp_id__in=member_ids).values_list('wp_id', 'name'))
+    for p in merges:
+        p.changes_prompt = any(names.get(i) not in (None, p.merge.final_name) for i in p.merge.tag_wp_ids)
 
 
 @staff_required

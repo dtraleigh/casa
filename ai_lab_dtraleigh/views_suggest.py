@@ -20,6 +20,7 @@ from ai_lab_dtraleigh.models import (
 from ai_lab_dtraleigh.tagging import districts as district_tools
 from ai_lab_dtraleigh.tagging.candidates import PostText
 from ai_lab_dtraleigh.tagging.rules import RuleSet
+from ai_lab_dtraleigh.tagging.staleness import ChangeWatch
 from ai_lab_dtraleigh.tagging.suggest import (
     NEEDS_REGENERATING, PRESELECT, Engine, generate, reapply, reapply_site, stale_reasons,
 )
@@ -98,6 +99,7 @@ def rules_view(request):
         rule = None
         if request.POST.get('rule'):
             rule = get_object_or_404(TagRule, pk=request.POST['rule'], site=site)
+        watch = ChangeWatch(site)
         try:
             if action == 'add':
                 rule = _add_rule(request, site)
@@ -114,6 +116,7 @@ def rules_view(request):
                 messages.success(request, f'Re-applied the rules to {n} suggestion(s). No model calls were needed.')
         except ValueError as exc:
             messages.error(request, str(exc))
+        watch.report(request)
         return redirect('ai_lab_dtraleigh:rules')
 
     rules = RuleSet(site)
@@ -149,7 +152,10 @@ def districts_view(request):
     site = _site_or_404(request)
     group = district_tools.districts_group(site)
     if request.method == 'POST':
-        return _districts_post(request, site, group)
+        watch = ChangeWatch(site)
+        response = _districts_post(request, site, group)
+        watch.report(request)
+        return response
 
     tab = request.GET.get('show', 'guessed')
     tab_status = dict((key, status) for key, _, status in GUESS_TABS).get(tab, GroupGuess.GUESSED)

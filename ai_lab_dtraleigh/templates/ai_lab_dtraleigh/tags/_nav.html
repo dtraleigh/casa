@@ -1,22 +1,79 @@
-{% with name=request.resolver_match.url_name %}
-<ul class="nav nav-tabs mb-3">
-    <li class="nav-item">
-        <a class="nav-link {% if name == 'posts' or name == 'post' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:posts' %}">Posts</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link {% if name == 'rules' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:rules' %}">Rules</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link {% if name == 'districts' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:districts' %}">Districts</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link {% if name == 'cleanup' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:cleanup' %}">Cleanup</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link {% if name == 'apply' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:apply' %}">Apply</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link {% if name == 'changes' or name == 'batch' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:changes' %}">Change log</a>
-    </li>
+{% load dtr_nav %}{% dtr_nav as nav %}
+<style>
+    .dtr-tabs .nav-link { display: flex; align-items: center; gap: .35rem; }
+    .dtr-step { display: inline-flex; align-items: center; justify-content: center; width: 1.25rem; height: 1.25rem;
+                border-radius: 50%; font-size: .7rem; font-weight: 600; background: var(--bs-secondary-bg);
+                color: var(--bs-secondary-color); }
+    .dtr-tabs .nav-link.active .dtr-step { background: var(--bs-primary); color: #fff; }
+    .dtr-group { font-size: .7rem; letter-spacing: .04em; text-transform: uppercase; color: var(--bs-secondary-color);
+                 padding: 0 .25rem 0 .75rem; align-self: center; border-left: 1px solid var(--bs-border-color); }
+</style>
+
+<ul class="nav nav-tabs dtr-tabs mb-2">
+    {% for t in nav.tabs %}
+        {% if t.group %}<li class="nav-item dtr-group d-none d-md-block" aria-hidden="true">{{ t.group }}</li>{% endif %}
+        <li class="nav-item">
+            <a class="nav-link {% if t.active %}active{% endif %}" href="{{ t.url }}" {% if t.active %}aria-current="page"{% endif %}
+               {% if t.text %}title="Step {{ t.step }}: {{ t.text }}"{% endif %}>
+                {% if t.step %}<span class="dtr-step" aria-hidden="true">{{ t.step }}</span>{% else %}<i class="bi {{ t.icon }}" aria-hidden="true"></i>{% endif %}
+                {{ t.label }}
+            </a>
+        </li>
+    {% endfor %}
 </ul>
-{% endwith %}
+
+{% if nav.current and nav.current.step %}
+<div class="small text-body-secondary mb-3 d-flex flex-wrap align-items-center gap-2">
+    <span><strong class="text-body">Step {{ nav.current.step }}:</strong> {{ nav.current.text }}</span>
+    <span class="ms-auto text-nowrap">
+        {% if nav.previous %}<a href="{{ nav.previous.url }}">&larr; {{ nav.previous.label }}</a> &middot;{% endif %}
+        {% if nav.next %}<a href="{{ nav.next.url }}">Next: {{ nav.next.label }} &rarr;</a> &middot;
+        {% elif nav.current.name == 'rules' %}<a href="{% url 'ai_lab_dtraleigh:posts' %}">Next: generate suggestions on Posts &rarr;</a> &middot;{% endif %}
+        <a href="{% url 'ai_lab_dtraleigh:guide' %}#happy-path">The whole workflow</a>
+    </span>
+</div>
+{% endif %}
+
+{% if nav.stale.total %}
+<div class="alert alert-warning py-2 small d-flex flex-wrap align-items-center gap-2" role="status">
+    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+    <div class="me-auto">
+        <strong>{{ nav.stale.total }} suggestion{{ nav.stale.total|pluralize }} {{ nav.stale.total|pluralize:"is,are" }} out of date.</strong>
+        {% if nav.stale.reapply %}
+            {{ nav.stale.reapply }} only need{{ nav.stale.reapply|pluralize:"s," }} the rules re-applied (seconds, no model calls).
+        {% endif %}
+        {% if nav.stale.regenerate %}
+            {{ nav.stale.regenerate }} need{{ nav.stale.regenerate|pluralize:"s," }} the model again, because the post or the prompt changed:
+            run <code>python manage.py dtr_suggest --site {{ site.key }} --status stale</code> ({{ nav.stale_hours }}).
+        {% endif %}
+        <a href="{% url 'ai_lab_dtraleigh:guide' %}#stale">What makes suggestions stale?</a>
+    </div>
+    {% if nav.stale.reapply %}
+        <form method="post" action="{% url 'ai_lab_dtraleigh:reapply' %}">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <button type="submit" class="btn btn-sm btn-warning"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Re-apply rules</button>
+        </form>
+    {% endif %}
+</div>
+{% endif %}
+
+<script>
+/* A form marked data-dtr-confirm="prompt" changes the prompt for every post, so ask first.
+   data-dtr-confirm-field / -value: only when that field has that value (the kind of rule being added).
+   data-dtr-watch on fields: only when one of them was edited. */
+(function () {
+    if (window.dtrPromptConfirm) { return; }
+    window.dtrPromptConfirm = true;
+    const warning = "{{ nav.prompt_warning|escapejs }}";
+    document.addEventListener('submit', function (event) {
+        const form = event.target;
+        if (!warning || form.dataset.dtrConfirm !== 'prompt') { return; }
+        const field = form.dataset.dtrConfirmField;
+        if (field && form.elements[field] && form.elements[field].value !== form.dataset.dtrConfirmValue) { return; }
+        const watched = Array.from(form.querySelectorAll('[data-dtr-watch]'));
+        if (watched.length && !watched.some(el => el.value !== el.defaultValue)) { return; }
+        if (!window.confirm(warning)) { event.preventDefault(); event.stopImmediatePropagation(); }
+    }, true);
+})();
+</script>

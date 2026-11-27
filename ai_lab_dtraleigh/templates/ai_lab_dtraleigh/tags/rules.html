@@ -10,8 +10,6 @@
         <h1 class="h3 mb-1">Rules for {{ site.name }}</h1>
         <p class="small text-body-secondary mb-0">
             Code applies these to every suggestion; the model is never trusted to remember them.
-            Changing a rule doesn't need new suggestions: "Re-apply rules" recalculates the rule-based tags in seconds.
-            Only guidance and the district descriptions change the prompt, and suggestions made before such a change show as stale.
         </p>
     </div>
     <form method="post" class="ms-auto">
@@ -25,12 +23,31 @@
     </form>
 </div>
 
+<div class="row g-2 mb-3 small">
+    <div class="col-12 col-lg-6">
+        <div class="border rounded p-2 h-100">
+            <i class="bi bi-arrow-repeat me-1 text-primary" aria-hidden="true"></i><strong>Implies, Alias and Never rules</strong>:
+            adding, turning off or deleting one puts the suggestions it affects out of date.
+            "Re-apply rules" brings them back up to date in seconds, without the model.
+        </div>
+    </div>
+    <div class="col-12 col-lg-6">
+        <div class="border border-warning rounded p-2 h-100">
+            <i class="bi bi-exclamation-triangle me-1 text-warning" aria-hidden="true"></i><strong>Guidance rules</strong>
+            are part of the prompt. Adding, turning off or deleting one puts <em>every</em> suggestion out of date, and
+            only the model can fix that: one run of <code>dtr_suggest --site {{ site.key }} --status stale</code>, which takes hours.
+            Make all your guidance changes together, then run it once.
+        </div>
+    </div>
+</div>
+
 <datalist id="dtr-tag-names">{% for name in tag_names %}<option value="{{ name }}">{% endfor %}</datalist>
 
 <div class="card mb-4">
     <div class="card-body">
         <h2 class="h6">Add a rule</h2>
-        <form method="post" class="row g-2 align-items-end">
+        <form method="post" class="row g-2 align-items-end"
+              data-dtr-confirm="prompt" data-dtr-confirm-field="rule_type" data-dtr-confirm-value="guidance">
             {% csrf_token %}
             <input type="hidden" name="action" value="add">
             <div class="col-12 col-md-2">
@@ -94,12 +111,12 @@
                     {% if rule.batch_id %}<a href="{% url 'ai_lab_dtraleigh:batch' rule.batch_id %}">from merge #{{ rule.batch_id }}</a>{% endif %}
                 </td>
                 <td class="text-end text-nowrap">
-                    <form method="post" class="d-inline">
+                    <form method="post" class="d-inline" {% if rule.rule_type == 'guidance' %}data-dtr-confirm="prompt"{% endif %}>
                         {% csrf_token %}
                         <input type="hidden" name="rule" value="{{ rule.pk }}">
                         <button type="submit" name="action" value="toggle" class="btn btn-sm btn-link py-0">{% if rule.is_active %}Turn off{% else %}Turn on{% endif %}</button>
                         <button type="submit" name="action" value="delete" class="btn btn-sm btn-link py-0 text-danger"
-                                onclick="return confirm('Delete this rule?');">Delete</button>
+                                {% if rule.rule_type != 'guidance' %}onclick="return confirm('Delete this rule?');"{% endif %}>Delete</button>
                     </form>
                 </td>
             </tr>
@@ -126,11 +143,15 @@
 (function () {
     const kind = document.getElementById('r-type');
     const texts = { {% for s in sections %}'{{ s.type }}': '{{ s.help|escapejs }}',{% endfor %} };
+    const afterwards = {
+        guidance: ' Afterwards every suggestion needs the model again (hours), so add all your guidance at once.',
+    };
     function update() {
         document.querySelectorAll('.dtr-field').forEach(el => {
             el.hidden = !el.dataset.for.split(' ').includes(kind.value);
         });
-        document.getElementById('r-help').textContent = texts[kind.value] || '';
+        document.getElementById('r-help').textContent = (texts[kind.value] || '')
+            + (afterwards[kind.value] || ' Afterwards: "Re-apply rules" (seconds).');
     }
     kind.addEventListener('change', update);
     update();
