@@ -1,0 +1,191 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Districts{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<h1 class="h3 mb-1">Districts on {{ site.name }}</h1>
+<p class="small text-body-secondary">
+    The model uses these descriptions to guess a post's district when no rule applies; a guess is never pre-selected.
+    Mapping place tags below turns guesses into Implies rules, which code then applies to every post with that tag.
+</p>
+
+{% if not group %}
+    <div class="card"><div class="card-body">
+        <p>Not set up yet. This creates DRA's six districts with starter descriptions, the four Implies rules for
+            Moore Square, Fayetteville Street, Seaboard Station and Person Street, and Never rules for
+            <code>video</code> and <code>blue</code>. Nothing is written to WordPress: district tags that don't exist yet
+            are created the first time an approved post uses one.</p>
+        <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="setup">
+            <button type="submit" class="btn btn-primary">Set up the districts</button>
+        </form>
+    </div></div>
+{% else %}
+
+<div class="row g-3 mb-4">
+    {% for m in members %}
+    <div class="col-12 col-lg-6">
+        <form method="post" class="card h-100">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="save_member">
+            <input type="hidden" name="member" value="{{ m.member.pk }}">
+            <div class="card-body">
+                <h2 class="h6 mb-1">
+                    {{ m.member.name }}
+                    {% if m.ref.is_new %}<span class="badge text-bg-light border" title="Created in WordPress the first time an approved post uses it">new tag</span>{% endif %}
+                </h2>
+                {% if m.renamed_from %}
+                    <div class="small text-body-secondary mb-1">Uses the tag <strong>{{ m.renamed_from }}</strong>, which Phase 2 renames to {{ m.member.name }}.</div>
+                {% endif %}
+                <label class="visually-hidden" for="d-{{ m.member.pk }}">Description</label>
+                <textarea class="form-control form-control-sm" id="d-{{ m.member.pk }}" name="description" rows="2">{{ m.member.description }}</textarea>
+                <button type="submit" class="btn btn-sm btn-outline-primary mt-2">Save</button>
+            </div>
+        </form>
+    </div>
+    {% endfor %}
+</div>
+
+<details class="mb-4">
+    <summary class="small">Group settings, and adding a district</summary>
+    <div class="row g-3 mt-1">
+        <form method="post" class="col-12 col-lg-6">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="save_group">
+            <label class="form-label small mb-0" for="g-desc">What the model is told about the group</label>
+            <textarea class="form-control form-control-sm" id="g-desc" name="description" rows="2">{{ group.description }}</textarea>
+            <label class="form-label small mb-0 mt-2" for="g-max">Most districts per post (empty for no limit)</label>
+            <input class="form-control form-control-sm w-auto" id="g-max" name="max_per_post" inputmode="numeric" value="{{ group.max_per_post|default_if_none:'' }}">
+            <button type="submit" class="btn btn-sm btn-outline-primary mt-2">Save</button>
+        </form>
+        <form method="post" class="col-12 col-lg-6">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="add_member">
+            <label class="form-label small mb-0" for="n-name">New district's tag name</label>
+            <input class="form-control form-control-sm" id="n-name" name="name" placeholder="... District">
+            <label class="form-label small mb-0 mt-2" for="n-desc">Description</label>
+            <textarea class="form-control form-control-sm" id="n-desc" name="description" rows="2"></textarea>
+            <button type="submit" class="btn btn-sm btn-outline-primary mt-2">Add district</button>
+        </form>
+    </div>
+</details>
+
+<h2 class="h5">Map place tags to districts</h2>
+<p class="small text-body-secondary mb-2">
+    {{ district_rules }} district rule(s) so far. {{ unguessed }} tag(s) haven't been looked at yet: most-used first,
+    the model guesses each one's district from its name and the titles of a few of its posts.
+    For the first big run, the command is quicker: <code>python manage.py dtr_districts --site {{ site.key }} --guess</code>.
+</p>
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <button type="button" class="btn btn-sm btn-outline-primary" id="dtr-guess" {% if not unguessed %}disabled{% endif %}>
+        <i class="bi bi-stars me-1" aria-hidden="true"></i>Guess districts
+    </button>
+    <span class="small text-body-secondary" id="dtr-guess-status">25 tags per model call.</span>
+</div>
+
+<ul class="nav nav-pills mb-2">
+    {% for key, label, n in tabs %}
+        <li class="nav-item"><a class="nav-link py-1 {% if key == tab %}active{% endif %}" href="?show={{ key }}">{{ label }} ({{ n }})</a></li>
+    {% endfor %}
+</ul>
+
+{% if rows %}
+<form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="decide">
+    <input type="hidden" name="show" value="{{ tab }}">
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead><tr>
+                <th scope="col"><input class="form-check-input" type="checkbox" id="g-all" aria-label="Tick every row"></th>
+                <th scope="col">Tag</th><th scope="col">Model's guess</th><th scope="col">District</th>
+            </tr></thead>
+            <tbody>
+            {% for row in rows %}{% with g=row.guess %}
+                <tr>
+                    <td><input class="form-check-input g-pick" type="checkbox" name="selected" value="{{ g.pk }}" aria-label="Tick {{ g.tag_name }}"></td>
+                    <td><a href="{% url 'ai_lab_dtraleigh:posts' %}?tag={{ g.tag_name|urlencode }}">{{ g.tag_name }}</a>
+                        <span class="small text-body-secondary">{{ row.count }} post(s)</span></td>
+                    <td class="small">
+                        <strong>{% if g.member %}{{ g.member.name }}{% else %}none{% endif %}</strong>
+                        <span class="text-body-secondary">{{ g.reason }}</span>
+                    </td>
+                    <td class="text-nowrap">
+                        <label class="visually-hidden" for="dist-{{ g.pk }}">District for {{ g.tag_name }}</label>
+                        <select class="form-select form-select-sm d-inline-block w-auto" id="dist-{{ g.pk }}" name="district_{{ g.pk }}">
+                            <option value="">No district</option>
+                            {% for m in members %}
+                                <option value="{{ m.member.pk }}" {% if g.status == 'confirmed' and g.rule and g.rule.target_name == m.member.name %}selected{% elif g.status != 'confirmed' and g.member_id == m.member.pk %}selected{% endif %}>{{ m.member.name }}</option>
+                            {% endfor %}
+                        </select>
+                        {% if g.status != 'guessed' %}
+                            <button type="submit" form="reopen-{{ g.pk }}" class="btn btn-sm btn-link py-0">Back to "To confirm"</button>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endwith %}{% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <button type="submit" class="btn btn-sm btn-primary">Save the ticked rows</button>
+    <span class="small text-body-secondary ms-2">A district makes the Implies rule "tag &rArr; district"; "No district" files the tag under No district.</span>
+</form>
+{% for row in rows %}{% if row.guess.status != 'guessed' %}
+    <form method="post" id="reopen-{{ row.guess.pk }}" class="d-none">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="reopen">
+        <input type="hidden" name="guess" value="{{ row.guess.pk }}">
+        <input type="hidden" name="show" value="{{ tab }}">
+    </form>
+{% endif %}{% endfor %}
+
+{% if page.paginator.num_pages > 1 %}
+<nav aria-label="Pages" class="mt-3">
+    <ul class="pagination pagination-sm flex-wrap">
+        {% if page.has_previous %}<li class="page-item"><a class="page-link" href="{% querystring page=page.previous_page_number %}">Previous</a></li>{% endif %}
+        <li class="page-item disabled"><span class="page-link">Page {{ page.number }} of {{ page.paginator.num_pages }}</span></li>
+        {% if page.has_next %}<li class="page-item"><a class="page-link" href="{% querystring page=page.next_page_number %}">Next</a></li>{% endif %}
+    </ul>
+</nav>
+{% endif %}
+{% else %}
+    <p class="small text-body-secondary">Nothing here.</p>
+{% endif %}
+
+<script>
+(function () {
+    const all = document.getElementById('g-all');
+    if (all) { all.addEventListener('change', () => document.querySelectorAll('.g-pick').forEach(b => { b.checked = all.checked; })); }
+    const button = document.getElementById('dtr-guess');
+    const status = document.getElementById('dtr-guess-status');
+    const csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
+    button.addEventListener('click', async function () {
+        button.disabled = true;
+        let made = 0;
+        for (;;) {
+            status.textContent = 'Asking the model... ' + made + ' guessed so far.';
+            let data;
+            try {
+                const response = await fetch("{% url 'ai_lab_dtraleigh:districts_guess' %}", {
+                    method: 'POST', credentials: 'same-origin',
+                    headers: {'X-CSRFToken': csrf, 'Accept': 'application/json'},
+                });
+                data = await response.json();
+            } catch (err) {
+                status.textContent = 'Stopped: ' + err.message + '. Reload to see what was saved.';
+                return;
+            }
+            if (data.error) { status.textContent = 'Stopped: ' + data.error; return; }
+            made += data.made;
+            if (!data.left || !data.made) { break; }
+        }
+        status.textContent = 'Done: ' + made + ' guessed. Reloading...';
+        window.setTimeout(() => window.location.reload(), 800);
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

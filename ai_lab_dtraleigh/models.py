@@ -348,3 +348,161 @@ class TagRule(models.Model):
 
     def __str__(self):
         return f'{self.get_rule_type_display()}: {self.phrase} => {self.target_name}'
+
+
+# -- Phase 3: rules, tag groups and suggestions -----------------------------------
+
+class TagGroup(models.Model):
+    """A set of tags the model picks from as a group, such as the Districts."""
+    site = models.ForeignKey(Site, on_delete=models.CASCADE, related_name='tag_groups')
+    name = models.CharField(max_length=100)
+    description = models.TextField(blank=True, help_text='Goes into the prompt: what the group is and how to choose.')
+    max_per_post = models.PositiveSmallIntegerField(null=True, blank=True, help_text='Empty for no limit.')
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [models.UniqueConstraint(fields=['site', 'name'], name='dtr_group_site_name')]
+
+    def __str__(self):
+        return self.name
+
+
+class TagGroupMember(models.Model):
+    """A tag in a group. tag_wp_id is empty until the tag exists in WordPress; until then `name` is
+    the name it will be created with. Once it exists, WordPress's current name is the one shown."""
+    group = models.ForeignKey(TagGroup, on_delete=models.CASCADE, related_name='members')
+    tag_wp_id = models.PositiveBigIntegerField('WordPress tag ID', null=True, blank=True)
+    name = models.CharField(max_length=200)
+    description = models.TextField(blank=True, help_text='Boundaries and landmarks. Goes into the prompt.')
+    order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['group', 'order', 'name']
+
+    def __str__(self):
+        return self.name
+
+
+class GroupGuess(models.Model):
+    """The model's guess of the group member (district) a place tag belongs to, for mapping tags in bulk.
+    Confirming one creates an Implies rule."""
+    GUESSED, CONFIRMED, DISMISSED = 'guessed', 'confirmed', 'dismissed'
+    STATUS_CHOICES = [(GUESSED, 'To confirm'), (CONFIRMED, 'Rule made'), (DISMISSED, 'No district')]
+
+    group = models.ForeignKey(TagGroup, on_delete=models.CASCADE, related_name='guesses')
+    tag_wp_id = models.PositiveBigIntegerField('WordPress tag ID')
+    tag_name = models.CharField(max_length=200)
+    member = models.ForeignKey(TagGroupMember, on_delete=models.SET_NULL, null=True, blank=True,
+                               related_name='guesses', help_text="The model's guess. Empty: not in any.")
+    reason = models.TextField(blank=True)
+    model = models.CharField(max_length=100, blank=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=GUESSED)
+    rule = models.ForeignKey('TagRule', on_delete=models.SET_NULL, null=True, blank=True, related_name='guesses')
+    decided_by_user_id = models.IntegerField(null=True, blank=True)
+    decided_by_username = models.CharField(max_length=150, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name_plural = 'group guesses'
+        ordering = ['tag_name']
+        constraints = [models.UniqueConstraint(fields=['group', 'tag_wp_id'], name='dtr_guess_group_tag')]
+
+    def __str__(self):
+        return f'{self.tag_name} -> {self.member or "none"}'
+
+
+class Suggestion(models.Model):
+    """Suggested tags for one post. Regenerating makes a new one; only the latest is current."""
+    SUGGESTED, ERROR = 'suggested', 'error'
+    STATUS_CHOICES = [(SUGGESTED, 'Suggested'), (ERROR, 'Error')]
+
+    post = models.ForeignKey(WPPost, on_delete=models.CASCADE, related_name='suggestions')
+    is_current = models.BooleanField(default=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=SUGGESTED)
+    model = models.CharField(max_length=100, blank=True)
+    prompt_version = models.CharField(max_length=20, blank=True)
+    # Stale checks: the post's content and tags, the rules applied in code, and what else went into the prompt.
+    content_hash = models.CharField(max_length=64, blank=True)
+    post_tag_ids = models.JSONField(default=list, blank=True)
+    rules_hash = models.CharField(max_length=64, blank=True)
+    prompt_hash = models.CharField(max_length=64, blank=True)
+    prompt = models.TextField(blank=True)
+    raw_output = models.TextField(blank=True)
+    dropped = models.JSONField(default=list, blank=True,
+                               help_text='Names the model returned that were not on its list, so were left out.')
+    error = models.TextField(blank=True)
+    duration_ms = models.PositiveIntegerField(null=True, blank=True)
+    user_id = models.IntegerField(null=True, blank=True)
+    username = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.UniqueConstraint(fields=['post'], condition=models.Q(is_current=True),
+                                    name='dtr_suggestion_one_current'),
+        ]
+        indexes = [models.Index(fields=['post', 'is_current'], name='dtr_suggestion_current')]
+
+    def __str__(self):
+        return f'Suggestion for {self.post}'
+
+
+class SuggestedTag(models.Model):
+    ADD, FLAG = 'add', 'flag'
+    KIND_CHOICES = [(ADD, 'Add'), (FLAG, 'Flag an existing tag')]
+    RULE, ALIAS, LINK, MENTION, MODEL, INFERRED, NEW = 'rule', 'alias', 'link', 'mention', 'model', 'inferred', 'new'
+    SOURCE_CHOICES = [
+        (RULE, 'Rule'), (ALIAS, 'Alias'), (LINK, 'Linked in the post'), (MENTION, 'Mentioned'),
+        (MODEL, 'Model'), (INFERRED, 'Inferred'), (NEW, 'New tag'),
+    ]
+
+    suggestion = models.ForeignKey(Suggestion, on_delete=models.CASCADE, related_name='tags')
+    kind = models.CharField(max_length=5, choices=KIND_CHOICES, default=ADD)
+    tag_wp_id = models.PositiveBigIntegerField('WordPress tag ID', null=True, blank=True,
+                                               help_text='Empty for a tag that does not exist yet.')
+    name = models.CharField(max_length=200)
+    source = models.CharField(max_length=10, choices=SOURCE_CHOICES)
+    reason = models.TextField(blank=True)
+    group = models.ForeignKey(TagGroup, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    selected = models.BooleanField(default=False)
+    order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['suggestion', 'kind', 'order', 'id']
+
+    def __str__(self):
+        return f'{self.get_kind_display()} {self.name} ({self.source})'
+
+    @property
+    def is_new(self):
+        return self.tag_wp_id is None
+
+
+class GoldenPost(models.Model):
+    """A post tagged by hand: the answer dtr_eval scores suggestions against.
+
+    base_tag_ids are the post's tags when it was marked. The answer is the full
+    set of tags it should have, so additions are tag_wp_ids - base_tag_ids and
+    removals are base_tag_ids - tag_wp_ids.
+    """
+    post = models.OneToOneField(WPPost, on_delete=models.CASCADE, related_name='golden')
+    base_tag_ids = models.JSONField(default=list)
+    tag_wp_ids = models.JSONField(default=list)
+    new_tag_names = models.JSONField(default=list, blank=True)
+    notes = models.TextField(blank=True)
+    user_id = models.IntegerField(null=True, blank=True)
+    username = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return f'Answer key: {self.post}'

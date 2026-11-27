@@ -1,0 +1,145 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}{{ post.title|default:"Post" }}{% endblock %}
+
+{% block extra_css %}{% include 'ai_lab_dtraleigh/tags/_chip_css.html' %}{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<div class="mb-3">
+    <h1 class="h4 mb-1">{{ post.title|default:"(no title)" }}</h1>
+    <div class="small text-body-secondary">
+        {{ post.site.name }} post {{ post.wp_id }} &middot; {{ post.get_status_display }}
+        &middot; {% if post.date_gmt %}{{ post.date_gmt|date:"Y-m-d" }}{% else %}no date{% endif %}
+        &middot; {% for c in post.categories.all %}{{ c.name }}{% if not forloop.last %}, {% endif %}{% empty %}no category{% endfor %}
+        &middot; <a href="{{ post.link }}" target="_blank" rel="noopener">View</a>
+        &middot; <a href="{{ post.edit_url }}" target="_blank" rel="noopener">Edit in WordPress</a>
+    </div>
+</div>
+
+<div class="row g-4">
+<div class="col-12 col-xl-7">
+
+<h2 class="h6">Current tags</h2>
+<p>
+    {% for t in tags %}
+        <span class="badge rounded-pill text-bg-light border dtr-chip"{% if t.flag %} title="The model questions this tag: {{ t.flag.reason }}"{% endif %}>{{ t.name }}{% if t.flag %} <i class="bi bi-exclamation-triangle text-warning" aria-label="questioned"></i>{% endif %}</span>
+    {% empty %}
+        <span class="small text-body-secondary">none</span>
+    {% endfor %}
+</p>
+
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <h2 class="h6 mb-0">Suggestion</h2>
+    <form method="post" action="{% url 'ai_lab_dtraleigh:post_suggest' post.pk %}" class="d-inline">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-sm btn-outline-primary"
+                onclick="this.textContent = 'Asking the model...'; this.disabled = true; this.form.submit(); return false;">
+            {% if suggestion %}Regenerate{% else %}Generate{% endif %}
+        </button>
+    </form>
+    {% if suggestion %}
+        <form method="post" class="d-inline">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="reapply">
+            <button type="submit" class="btn btn-sm btn-outline-secondary" title="Recalculate with the current rules, without calling the model">Re-apply rules</button>
+        </form>
+    {% endif %}
+</div>
+
+{% if not suggestion %}
+    <p class="small text-body-secondary">No suggestion yet. Generating one takes about 5&ndash;15 seconds and writes only to casa.</p>
+{% else %}
+    <div class="small text-body-secondary mb-2">
+        {{ suggestion.created_at|date:"Y-m-d H:i" }}{% if suggestion.username %} by {{ suggestion.username }}{% endif %}
+        {% if suggestion.model %}&middot; {{ suggestion.model }}, prompt {{ suggestion.prompt_version }}{% endif %}
+        {% if suggestion.duration_ms %}&middot; {{ suggestion.duration_ms|floatformat:0 }} ms{% endif %}
+        {% if history > 1 %}&middot; {{ history }} generated in all{% endif %}
+    </div>
+    {% if suggestion.status == 'error' %}
+        <div class="alert alert-danger py-2 small">{{ suggestion.error }} Tags found by code alone are shown below.</div>
+    {% endif %}
+    {% if stale %}
+        <div class="alert alert-secondary py-2 small">Stale: {{ stale|join:", " }}.
+            {% if needs_regenerating %}Regenerate to bring it up to date.{% else %}"Re-apply rules" brings it up to date.{% endif %}</div>
+    {% endif %}
+
+    <div class="mb-2">
+        <div class="small fw-semibold">Start selected</div>
+        {% for t in preselected %}{% include 'ai_lab_dtraleigh/tags/_chip.html' %}{% empty %}<span class="small text-body-secondary">none</span>{% endfor %}
+    </div>
+    <div class="mb-2">
+        <div class="small fw-semibold">Start unselected</div>
+        {% for t in unselected %}{% include 'ai_lab_dtraleigh/tags/_chip.html' %}{% empty %}<span class="small text-body-secondary">none</span>{% endfor %}
+    </div>
+    {% if flags %}
+    <div class="mb-2">
+        <div class="small fw-semibold">Current tags the model questions <span class="fw-normal text-body-secondary">(never removed unless you remove them)</span></div>
+        <ul class="small mb-0">{% for id, f in flags.items %}<li><strong>{{ f.name }}</strong>: {{ f.reason }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+
+    <table class="table table-sm small mt-3">
+        <thead><tr><th scope="col">Tag</th><th scope="col">Source</th><th scope="col">Why</th></tr></thead>
+        <tbody>
+        {% for t in preselected %}<tr><td>{{ t.name }}{% if t.tag_wp_id is None %} <em>(new)</em>{% endif %}</td><td>{{ t.get_source_display }}</td><td>{{ t.reason }}</td></tr>{% endfor %}
+        {% for t in unselected %}<tr class="text-body-secondary"><td>{{ t.name }}{% if t.tag_wp_id is None %} <em>(new)</em>{% endif %}</td><td>{{ t.get_source_display }}</td><td>{{ t.reason }}</td></tr>{% endfor %}
+        </tbody>
+    </table>
+    {% if suggestion.dropped %}
+        <div class="small text-body-secondary">Left out:
+            {% for d in suggestion.dropped %}{{ d.name }} ({{ d.why }}){% if not forloop.last %}; {% endif %}{% endfor %}</div>
+    {% endif %}
+
+    <details class="mt-3"><summary class="small">The prompt</summary><pre class="small border rounded p-2 bg-body-tertiary" style="white-space: pre-wrap;">{{ suggestion.prompt }}</pre></details>
+    <details class="mt-2"><summary class="small">The model's raw answer</summary><pre class="small border rounded p-2 bg-body-tertiary" style="white-space: pre-wrap;">{{ suggestion.raw_output|default:"(none)" }}</pre></details>
+{% endif %}
+
+<details class="mt-2">
+    <summary class="small">The text casa reads from this post</summary>
+    {% if text.alts %}<p class="small mb-1"><strong>Image descriptions:</strong> {{ text.alts|join:"; " }}</p>{% endif %}
+    {% if text.files %}<p class="small mb-1"><strong>Image file names:</strong> {{ text.files|join:"; " }}</p>{% endif %}
+    {% if text.linked_slugs %}<p class="small mb-1"><strong>Links to tag pages:</strong> {{ text.linked_slugs|join:", " }}</p>{% endif %}
+    <pre class="small border rounded p-2 bg-body-tertiary" style="white-space: pre-wrap;">{{ text.body|default:"(no text)" }}</pre>
+</details>
+</div>
+
+<div class="col-12 col-xl-5">
+<form method="post" class="card">
+    {% csrf_token %}
+    <div class="card-body">
+        <h2 class="h6">Answer key {% if golden %}<span class="badge text-bg-warning">in the key</span>{% endif %}</h2>
+        <p class="small text-body-secondary">
+            Tick every tag this post should have, as if you were tagging it by hand. This only saves your answer in
+            casa, so <code>dtr_eval</code> can score the suggestions against it; it changes nothing on the site.
+            Aim for about 30 varied posts.
+            {% if golden %}Marked by {{ golden.username }}, {{ golden.updated_at|date:"Y-m-d" }}.{% endif %}
+        </p>
+        <div class="small fw-semibold">Current tags</div>
+        {% for t in tags %}
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="keep" value="{{ t.wp_id }}" id="k-{{ t.wp_id }}" {% if t.wp_id in checked %}checked{% endif %}>
+                <label class="form-check-label small" for="k-{{ t.wp_id }}">{{ t.name }}</label>
+            </div>
+        {% empty %}<div class="small text-body-secondary">none</div>{% endfor %}
+        {% if preselected or unselected %}
+            <div class="small fw-semibold mt-2">Suggested</div>
+            {% for t in preselected %}{% include 'ai_lab_dtraleigh/tags/_golden_option.html' %}{% endfor %}
+            {% for t in unselected %}{% include 'ai_lab_dtraleigh/tags/_golden_option.html' %}{% endfor %}
+        {% endif %}
+        <label class="form-label small fw-semibold mt-2 mb-0" for="g-extra">Other tags, separated by commas</label>
+        <input class="form-control form-control-sm" id="g-extra" name="extra" value="{{ golden_extra }}"
+               placeholder="Existing names, or new ones">
+        <div class="form-text">A name that isn't an existing tag counts as a new tag.</div>
+        <label class="form-label small fw-semibold mt-2 mb-0" for="g-notes">Notes</label>
+        <textarea class="form-control form-control-sm" id="g-notes" name="notes" rows="2">{{ golden.notes }}</textarea>
+        <div class="mt-3 d-flex gap-2">
+            <button type="submit" name="action" value="golden_save" class="btn btn-sm btn-primary">{% if golden %}Save the answer{% else %}Add to the answer key{% endif %}</button>
+            {% if golden %}<button type="submit" name="action" value="golden_remove" class="btn btn-sm btn-outline-danger">Remove from the answer key</button>{% endif %}
+        </div>
+    </div>
+</form>
+</div>
+</div>
+{% endblock %}

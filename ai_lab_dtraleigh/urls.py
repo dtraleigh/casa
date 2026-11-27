@@ -4,6 +4,9 @@ from ai_lab_dtraleigh.views import index_view, posts_view, switch_site_view, syn
 from ai_lab_dtraleigh.views_cleanup import (
     apply_view, batch_run_view, batch_undo_view, batch_view, changes_view, cleanup_view,
 )
+from ai_lab_dtraleigh.views_suggest import (
+    districts_guess_view, districts_view, post_suggest_view, post_view, rules_view,
+)
 
 app_name = 'ai_lab_dtraleigh'
 
@@ -12,6 +15,11 @@ urlpatterns = [
     path('site/', switch_site_view, name='switch_site'),
     path('tags/', posts_view, name='posts'),
     path('tags/sync/', sync_view, name='sync'),
+    path('tags/posts/<int:post_id>/', post_view, name='post'),
+    path('tags/posts/<int:post_id>/suggest/', post_suggest_view, name='post_suggest'),
+    path('tags/rules/', rules_view, name='rules'),
+    path('tags/districts/', districts_view, name='districts'),
+    path('tags/districts/guess/', districts_guess_view, name='districts_guess'),
     path('tags/cleanup/', cleanup_view, name='cleanup'),
     path('tags/apply/', apply_view, name='apply'),
     path('tags/changes/', changes_view, name='changes'),

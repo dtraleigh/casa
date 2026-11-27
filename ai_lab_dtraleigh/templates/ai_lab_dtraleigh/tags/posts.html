@@ -8,7 +8,9 @@
     .posts-table td { vertical-align: top; }
     .posts-table .col-date { white-space: nowrap; }
     .posts-table .col-tags { min-width: 14rem; }
+    .posts-table .col-suggested { min-width: 16rem; }
 </style>
+{% include 'ai_lab_dtraleigh/tags/_chip_css.html' %}
 {% endblock %}
 
 {% block dtr_content %}
@@ -22,6 +24,7 @@
         <h1 class="h3 mb-0">Tag Enrichment</h1>
         <div class="small text-body-secondary">
             {{ total_posts }} posts in casa &middot; {{ untagged_published }} published posts have no tags
+            &middot; {{ suggested_posts }} with suggestions &middot; {{ golden_posts }} in the answer key
         </div>
     </div>
     <form method="post" action="{% url 'ai_lab_dtraleigh:sync' %}" class="ms-auto d-flex align-items-center gap-2">
@@ -85,10 +88,23 @@
             {% for name in all_tags %}<option value="{{ name }}">{% endfor %}
         </datalist>
     </div>
+    <div class="col-6 col-md-2">
+        <label class="form-label small mb-0" for="f-suggestion">Suggestions</label>
+        <select class="form-select form-select-sm" id="f-suggestion" name="suggestion">
+            <option value="">Any</option>
+            {% for value, label in suggestion_filters %}
+                <option value="{{ value }}" {% if value == filters.suggestion %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
     <div class="col-auto">
         <div class="form-check mb-1">
             <input class="form-check-input" type="checkbox" id="f-untagged" name="untagged" value="1" {% if filters.untagged %}checked{% endif %}>
             <label class="form-check-label small" for="f-untagged">Untagged only</label>
+        </div>
+        <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" id="f-golden" name="golden" value="1" {% if filters.golden %}checked{% endif %}>
+            <label class="form-check-label small" for="f-golden">Answer key only</label>
         </div>
     </div>
     <div class="col-auto">
@@ -110,23 +126,46 @@
 </div>
 
 {% if page.paginator.count %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <button type="button" class="btn btn-sm btn-outline-primary" id="dtr-generate">
+        <i class="bi bi-stars me-1" aria-hidden="true"></i>Generate suggestions for the ticked posts
+    </button>
+    <span class="small text-body-secondary" id="dtr-generate-status">
+        Calls the local model, one post at a time (about 5&ndash;15 seconds each). Writes only to casa, never to WordPress.
+    </span>
+</div>
+<div class="small text-body-secondary mb-2 d-flex flex-wrap align-items-center gap-2">
+    <span>Suggested:</span>
+    <span class="badge rounded-pill dtr-chip dtr-chip-on">starts selected</span>
+    <span class="badge rounded-pill dtr-chip">starts unselected</span>
+    <span class="badge rounded-pill dtr-chip dtr-chip-new">new tag</span>
+    <span>The small label is where it came from; hover a tag for the reason.</span>
+</div>
 <div class="table-responsive">
     <table class="table table-sm table-hover posts-table">
         <thead>
             <tr>
+                <th scope="col"><input class="form-check-input" type="checkbox" id="dtr-all" aria-label="Tick every post on this page"></th>
                 <th scope="col">Date</th>
                 <th scope="col">Title</th>
                 <th scope="col">Categories</th>
                 <th scope="col">Tags</th>
+                <th scope="col">Suggested</th>
                 <th scope="col">Status</th>
             </tr>
         </thead>
         <tbody>
-            {% for post in page %}
+            {% for post in rows %}
                 <tr>
+                    <td><input class="form-check-input dtr-pick" type="checkbox" value="{{ post.pk }}" aria-label="Tick post {{ post.wp_id }}"></td>
                     <td class="col-date small">{% if post.date_gmt %}{{ post.date_gmt|date:"Y-m-d" }}{% else %}&mdash;{% endif %}</td>
                     <td>
-                        <a href="{{ post.link }}" target="_blank" rel="noopener">{{ post.title|default:"(no title)" }}</a>
+                        <a href="{% url 'ai_lab_dtraleigh:post' post.pk %}">{{ post.title|default:"(no title)" }}</a>
+                        {% if post.golden %}<span class="badge text-bg-warning ms-1" title="In the answer key">answer key</span>{% endif %}
+                        <a href="{{ post.link }}" target="_blank" rel="noopener" class="ms-1 text-body-secondary"
+                           title="View on the site" aria-label="View post {{ post.wp_id }} on the site">
+                            <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>
+                        </a>
                         <a href="{{ post.edit_url }}" target="_blank" rel="noopener" class="ms-1 text-body-secondary"
                            title="Edit in WordPress" aria-label="Edit post {{ post.wp_id }} in WordPress">
                             <i class="bi bi-pencil-square" aria-hidden="true"></i>
@@ -143,6 +182,15 @@
                             <span class="small text-body-secondary">none</span>
                         {% endfor %}
                     </td>
+                    <td class="col-suggested" id="sugg-{{ post.pk }}">
+                        {% if post.suggestion %}
+                            {% for t in post.suggested %}{% include 'ai_lab_dtraleigh/tags/_chip.html' %}{% empty %}<span class="small text-body-secondary">nothing to add</span>{% endfor %}
+                            {% if post.suggestion.status == 'error' %}<span class="badge text-bg-danger" title="{{ post.suggestion.error }}">error</span>{% endif %}
+                            {% if post.stale %}<span class="badge text-bg-secondary" title="{{ post.stale|join:', ' }}">stale</span>{% endif %}
+                        {% else %}
+                            <span class="small text-body-secondary">&mdash;</span>
+                        {% endif %}
+                    </td>
                     <td class="small">
                         {% if post.status == 'publish' %}
                             {{ post.get_status_display }}
@@ -155,6 +203,45 @@
         </tbody>
     </table>
 </div>
+
+<script>
+(function () {
+    const csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
+    const url = "{% url 'ai_lab_dtraleigh:post_suggest' 0 %}";
+    const status = document.getElementById('dtr-generate-status');
+    document.getElementById('dtr-all').addEventListener('change', function () {
+        document.querySelectorAll('.dtr-pick').forEach(box => { box.checked = this.checked; });
+    });
+    document.getElementById('dtr-generate').addEventListener('click', async function () {
+        const ids = Array.from(document.querySelectorAll('.dtr-pick:checked')).map(box => box.value);
+        if (!ids.length) { status.textContent = 'Tick at least one post first.'; return; }
+        this.disabled = true;
+        let failed = 0;
+        for (const [n, id] of ids.entries()) {
+            status.textContent = 'Generating ' + (n + 1) + ' of ' + ids.length + '...';
+            const cell = document.getElementById('sugg-' + id);
+            try {
+                const response = await fetch(url.replace('/0/', '/' + id + '/'), {
+                    method: 'POST', credentials: 'same-origin',
+                    headers: {'X-CSRFToken': csrf, 'Accept': 'application/json'},
+                });
+                if (!response.ok) { throw new Error('the server answered ' + response.status); }
+                const data = await response.json();
+                if (data.error) { failed += 1; }
+                cell.textContent = data.error ? 'Error: ' + data.error
+                    : data.tags.length + ' suggested, ' + data.tags.filter(t => t.selected).length
+                      + ' pre-selected (' + data.seconds + 's)';
+            } catch (err) {
+                failed += 1;
+                cell.textContent = 'Failed: ' + err.message;
+            }
+        }
+        status.textContent = 'Done: ' + ids.length + ' post(s)' + (failed ? ', ' + failed + ' with errors' : '')
+            + '. Reloading...';
+        window.setTimeout(() => window.location.reload(), 800);
+    });
+})();
+</script>
 
 {% if page.paginator.num_pages > 1 %}
 <nav aria-label="Pages">

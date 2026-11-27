@@ -1,0 +1,10 @@
+{# A suggested tag `t` as an answer-key checkbox. New tags are sent by name. #}
+<div class="form-check">
+    {% if t.tag_wp_id %}
+        <input class="form-check-input" type="checkbox" name="keep" value="{{ t.tag_wp_id }}" id="ks-{{ t.pk }}" {% if t.tag_wp_id in checked %}checked{% endif %}>
+    {% else %}
+        <input class="form-check-input" type="checkbox" name="keep_new" value="{{ t.name }}" id="ks-{{ t.pk }}" {% if t.name|lower in checked_new %}checked{% endif %}>
+    {% endif %}
+    <label class="form-check-label small" for="ks-{{ t.pk }}">{{ t.name }}{% if t.tag_wp_id is None %} <em>(new)</em>{% endif %}
+        <span class="text-body-secondary">&middot; {{ t.get_source_display|lower }}</span></label>
+</div>

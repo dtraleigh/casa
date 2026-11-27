@@ -746,12 +746,20 @@ class ViewTests(TestCase):
         self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:sync')).status_code, 405)
         self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:switch_site')).status_code, 405)
 
+    @override_settings(DTR_WP_WRITES_ENABLED=False)
     def test_index_lists_tools_and_badges(self):
         response = self.client.get(reverse('ai_lab_dtraleigh:index'))
         self.assertContains(response, 'Tag Enrichment')
         self.assertContains(response, reverse('ai_lab_dtraleigh:posts'))
         self.assertContains(response, '>DEV<')
         self.assertContains(response, 'DRY RUN')
+
+    def test_page_title_and_styles_reach_the_head(self):
+        # Blocks inside an {% include %} can't be overridden; they must live in base.html.
+        html = self.client.get(reverse('ai_lab_dtraleigh:posts')).content.decode()
+        head = html.split('</head>')[0]
+        self.assertIn('<title>Tag Enrichment - Casa</title>', head)
+        self.assertIn('.dtr-chip-on', head)
 
     @override_settings(DTR_WP_WRITES_ENABLED=True)
     def test_writes_on_badge(self):
@@ -1401,3 +1409,525 @@ class ApplyCommandTests(CleanupTestCase):
         self.approve_merge([10, 11], 11, 'Capital Boulevard')
         with self.assertRaisesMessage(CommandError, 'DTR_WP_WRITES_ENABLED'):
             self.call('--commit')
+
+
+class MergeKeepsRulesPointingAtTags(CleanupTestCase):
+    def test_merge_moves_rules_and_districts_and_undo_follows_the_recreated_tag(self):
+        group = TagGroup.objects.create(site=self.site, name='Districts')
+        member = group.members.create(name='Capital Boulevard District', tag_wp_id=10)
+        rule = TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=10, target_wp_id=13,
+                                      target_name='Union Station')
+        golden = GoldenPost.objects.create(post=WPPost.objects.get(site=self.site, wp_id=104), base_tag_ids=[10, 11],
+                                           tag_wp_ids=[10, 11, 12])
+        batch, = self.run_items(merges=[self.approve_merge([10, 11], 11, 'Capital Boulevard')])
+        for obj in (rule, member, golden):
+            obj.refresh_from_db()
+        self.assertEqual((rule.source_wp_id, member.tag_wp_id), (11, 11))
+        self.assertEqual((golden.base_tag_ids, golden.tag_wp_ids), ([11], [11, 12]))
+        undo = self.undo(batch)
+        for obj in (rule, member, golden):
+            obj.refresh_from_db()
+        recreated = undo.remap['tags:10']
+        self.assertEqual((rule.source_wp_id, member.tag_wp_id), (recreated, recreated))
+        self.assertEqual((golden.base_tag_ids, golden.tag_wp_ids), (sorted([recreated, 11]), sorted([recreated, 11, 12])))
+
+
+# -- Phase 3: rules, districts and suggestions -------------------------------------
+
+from ai_lab_dtraleigh.models import (  # noqa: E402
+    GoldenPost, GroupGuess, SuggestedTag, Suggestion, TagGroup, TagGroupMember,
+)
+from ai_lab_dtraleigh.tagging import districts as district_tools  # noqa: E402
+from ai_lab_dtraleigh.tagging.candidates import MentionIndex  # noqa: E402
+from ai_lab_dtraleigh.tagging.evaluate import evaluate, evaluate_holds  # noqa: E402
+from ai_lab_dtraleigh.tagging.prompts import SCHEMA  # noqa: E402
+from ai_lab_dtraleigh.tagging.rules import RuleSet, TagRef  # noqa: E402
+from ai_lab_dtraleigh.tagging.suggest import Engine, generate, reapply, stale_reasons, suggest  # noqa: E402
+from ai_lab_dtraleigh.tagging.text import image_text, linked_tag_slugs  # noqa: E402
+
+
+class ImageAndLinkTextTests(SimpleTestCase):
+    def test_alt_text_and_file_names(self):
+        raw = ('<img src="https://s3.example/2026/10/ralcon_Oct_26_nc_education_campus-1024x683.jpg" alt="">'
+               '<img alt="Photo of Oldham &amp; Worth" src="/up/chartersquare3.jpg">'
+               '<img src="/up/b14865fb51e5936bc8c4f16d040a22ec5f10a13d.png">')
+        self.assertEqual(image_text(raw), (['Photo of Oldham & Worth'], ['nc education campus', 'chartersquare']))
+
+    def test_links_to_tag_pages(self):
+        raw = ('<a href="https://dtraleigh.com/tag/union-station/">x</a> <a href="https://dev.dtraleigh.com/tag/moore-square">y</a>'
+               ' <a href="/tag/union-station/">again</a> <a href="https://dtraleigh.com/category/news/">news</a>'
+               ' <a href="https://example.com/tag/other/">elsewhere</a>')
+        self.assertEqual(linked_tag_slugs(raw), ['union-station', 'moore-square'])
+
+
+class Phase3TestCase(TestCase):
+    databases = DBS
+    TAGS = [
+        (1, 'Moore Square', 30), (2, 'Union Station', 38), (3, 'Transit', 20), (4, 'Charter Square', 19),
+        (5, 'The Dillon', 12), (6, 'Warehouse District', 16), (7, 'Government District', 8), (8, 'Parking', 9),
+        (9, 'video', 5), (10, 'Restaurants', 23), (11, 'Citrix', 4), (12, 'Tiny Spot', 1),
+        (13, 'Fayetteville Street', 23), (14, 'Warehouse', 1),
+    ]
+
+    def setUp(self):
+        self.site = Site.objects.get(key='dev')
+        self.tags = {name: WPTag.objects.create(site=self.site, wp_id=wp_id, name=name, slug=wp_slugify(name),
+                                                count=count)
+                     for wp_id, name, count in self.TAGS}
+        WPCategory.objects.create(site=self.site, wp_id=1, name='News', slug='news')
+        WPCategory.objects.create(site=self.site, wp_id=2, name='Restaurants', slug='restaurants')
+        self.post = self.make_post(500, 'The Dillon is open',
+                                   '<p>Parking is free. The Dillon opened near Union Station.</p>', tags=['Transit'])
+
+    def make_post(self, wp_id, title, raw, tags=(), categories=('News',)):
+        post = WPPost.objects.create(site=self.site, wp_id=wp_id, title=title, status='publish', date_gmt=timezone.now(),
+                                     content_raw=raw, content_text=html_to_text(raw), content_hash=content_hash(raw),
+                                     synced_at=timezone.now())
+        post.tags.set([self.tags[n] for n in tags])
+        post.categories.set(WPCategory.objects.filter(site=self.site, name__in=categories))
+        return post
+
+    def fresh(self, post):
+        return WPPost.objects.select_related('site').prefetch_related('tags', 'categories').get(pk=post.pk)
+
+    @staticmethod
+    def fake(reply):
+        """Stands in for complete_chat: records each call and answers `reply` (a dict, a string, or a function)."""
+        def complete(messages, model=None, options=None, format=None):
+            complete.calls.append({'messages': messages, 'model': model, 'options': options, 'format': format})
+            data = reply(messages) if callable(reply) else reply
+            if isinstance(data, Exception):
+                raise data
+            return data if isinstance(data, str) else json.dumps(data)
+        complete.calls = []
+        return complete
+
+    @staticmethod
+    def answer(tags=(), new_tags=(), groups=(), flags=()):
+        entry = lambda name: {'name': name, 'reason': f'about {name}'}  # noqa: E731
+        return {'tags': [entry(n) for n in tags], 'new_tags': [entry(n) for n in new_tags],
+                'groups': [{'group': 'Districts', **entry(n)} for n in groups], 'flags': [entry(n) for n in flags]}
+
+    def items(self, result):
+        return {(it.kind, it.ref.name): (it.source, it.selected) for it in result.items}
+
+
+class MentionTests(Phase3TestCase):
+    def found(self, text, files=()):
+        index = MentionIndex(WPTag.objects.filter(site=self.site))
+        return sorted({t.name for t in index.in_text(text).values()} | {t.name for t in index.in_file_names(files).values()})
+
+    def test_names_of_several_words_match_in_any_case(self):
+        self.assertEqual(self.found('A walk around moore square.'), ['Moore Square'])
+
+    def test_one_word_names_need_a_capital_mid_sentence(self):
+        self.assertEqual(self.found('Parking is free.'), [])          # first word of a sentence
+        self.assertEqual(self.found('There is free parking.'), [])     # lowercase
+        self.assertEqual(self.found('The new Parking deck opened.'), ['Parking'])
+
+    def test_leading_the_is_optional_and_the_longest_name_wins(self):
+        self.assertEqual(self.found('We toured Dillon today.'), ['The Dillon'])
+        self.assertEqual(self.found('It is in the Warehouse District now.'), ['Warehouse District'])
+
+    def test_file_names(self):
+        self.assertEqual(self.found('', files=['chartersquare', 'citrix lobby']), ['Charter Square', 'Citrix'])
+
+
+class RuleEngineTests(Phase3TestCase):
+    def rule(self, rule_type, **fields):
+        return TagRule.objects.create(site=self.site, rule_type=rule_type, **fields)
+
+    def test_alias_matches_whole_words(self):
+        self.rule(TagRule.ALIAS, phrase='RUS', target_wp_id=2, target_name='Union Station')
+        rules = RuleSet(self.site)
+        self.assertEqual([r.name for r, _, _ in rules.find_aliases('The RUS bus hall')], ['Union Station'])
+        self.assertEqual(rules.find_aliases('RUSH hour'), [])
+
+    def test_implies_follows_chains_to_new_tags(self):
+        self.rule(TagRule.IMPLIES, source_wp_id=4, target_wp_id=13, target_name='Fayetteville Street')
+        self.rule(TagRule.IMPLIES, source_wp_id=13, target_name='Fayetteville Street District')
+        rules = RuleSet(self.site)
+        implied = rules.implied([TagRef(4, 'Charter Square')])
+        self.assertEqual([(r.wp_id, r.name, because.name) for r, because, _ in implied],
+                         [(13, 'Fayetteville Street', 'Charter Square'),
+                          (None, 'Fayetteville Street District', 'Fayetteville Street')])
+
+    def test_never_and_category_names(self):
+        self.rule(TagRule.NEVER, target_wp_id=9, target_name='video')
+        rules = RuleSet(self.site)
+        self.assertTrue(rules.is_never(TagRef(9, 'video')))
+        self.assertTrue(rules.is_never(TagRef(10, 'Restaurants')))   # same name as a category
+        self.assertFalse(rules.is_never(TagRef(2, 'Union Station')))
+        off = RuleSet(self.site, use_rules=False)
+        self.assertFalse(off.is_never(TagRef(9, 'video')))
+        self.assertTrue(off.is_never(TagRef(10, 'Restaurants')))
+
+    def test_hashes(self):
+        before = RuleSet(self.site)
+        self.rule(TagRule.ALIAS, phrase='RUS', target_wp_id=2, target_name='Union Station')
+        alias = RuleSet(self.site)
+        self.assertNotEqual(alias.rules_hash(), before.rules_hash())
+        self.assertEqual(alias.prompt_hash('v1'), before.prompt_hash('v1'))
+        self.rule(TagRule.GUIDANCE, text='Prefer Transit over Bus.')
+        self.assertNotEqual(RuleSet(self.site).prompt_hash('v1'), before.prompt_hash('v1'))
+
+
+class SuggestionPipelineTests(Phase3TestCase):
+    def setUp(self):
+        super().setUp()
+        district_tools.setup_districts(self.site)
+
+    def test_the_prompt(self):
+        complete = self.fake(self.answer())
+        suggest(self.fresh(self.post), Engine(self.site), complete=complete)
+        call, = complete.calls
+        prompt = call['messages'][0]['content']
+        self.assertEqual((call['format'], call['options']), (SCHEMA, {'temperature': 0, 'num_predict': 4096}))
+        listed = prompt.split('Existing tags you may choose from')[1].split('The post:')[0]
+        self.assertIn('- Union Station (38)', listed)
+        self.assertNotIn('Tiny Spot', listed)             # used once and not in the post
+        self.assertNotIn('video', listed)                 # a Never rule
+        self.assertNotIn('Restaurants', listed)           # named like a category
+        self.assertNotIn('- Transit', listed)             # the post already has it...
+        self.assertIn('Current tags: Transit', prompt)    # ...so it's listed there instead
+        self.assertNotIn('Warehouse District (16)', listed)
+        self.assertIn('- Warehouse District: West of downtown', prompt)   # districts are a group, with descriptions
+        self.assertIn('- Government District: State Capitol', prompt)     # Capital District uses this tag for now
+
+    @mock.patch('ai_lab_dtraleigh.tagging.suggest.SHOW_INFERRED', True)
+    @mock.patch('ai_lab_dtraleigh.tagging.suggest.SHOW_FLAGS', True)
+    def test_the_answer_is_checked(self):
+        reply = self.answer(tags=['Union Station', 'Made Up Place', 'Transit', 'Tiny Spot'],
+                            new_tags=['Dillon Plaza', 'citrix'], groups=['Warehouse District'], flags=['Transit'])
+        result = suggest(self.fresh(self.post), Engine(self.site), complete=self.fake(reply))
+        self.assertEqual(self.items(result), {
+            ('add', 'Union Station'): ('model', True),
+            ('add', 'Citrix'): ('model', True),           # "new", but it exists
+            ('add', 'The Dillon'): ('mention', False),
+            ('add', 'Warehouse District'): ('inferred', False),
+            ('add', 'Dillon Plaza'): ('new', False),
+            ('flag', 'Transit'): ('model', False),
+        })
+        self.assertEqual(sorted(d['name'] for d in result.dropped), ['Made Up Place', 'Tiny Spot'])
+
+    def test_district_picks_and_flags_are_hidden_by_default(self):
+        # A district named in "groups" or in the plain tag list is hidden either way.
+        reply = self.answer(tags=['Union Station', 'Government District'], groups=['Warehouse District'],
+                            flags=['Transit'])
+        result = suggest(self.fresh(self.post), Engine(self.site), complete=self.fake(reply))
+        self.assertEqual(self.items(result), {('add', 'Union Station'): ('model', True),
+                                              ('add', 'The Dillon'): ('mention', False)})
+        self.assertEqual(result.dropped, [])
+
+    def test_implies_rules_apply_to_the_model_s_picks(self):
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=2, target_wp_id=6,
+                               target_name='Warehouse District')
+        engine = Engine(self.site, hold_model_implied=False)
+        result = suggest(self.fresh(self.post), engine, complete=self.fake(self.answer(tags=['Union Station'])))
+        self.assertEqual(self.items(result)[('add', 'Warehouse District')], ('rule', True))
+
+    def test_a_tag_implied_only_through_a_model_pick_can_be_held(self):
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=2, target_wp_id=6,
+                               target_name='Warehouse District')      # from the model's pick
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=3, target_wp_id=7,
+                               target_name='Government District')     # from a tag the post has
+        reply = self.answer(tags=['Union Station'])
+        held = suggest(self.fresh(self.post), Engine(self.site, hold_model_implied=True), complete=self.fake(reply))
+        self.assertEqual(self.items(held)[('add', 'Warehouse District')], ('rule', False))
+        self.assertEqual(self.items(held)[('add', 'Government District')], ('rule', True))
+        self.assertIn('starts unselected', ' '.join(
+            next(it for it in held.items if it.ref.name == 'Warehouse District').reasons))
+        default = suggest(self.fresh(self.post), Engine(self.site), complete=self.fake(reply))
+        self.assertEqual(self.items(default)[('add', 'Warehouse District')], ('rule', False))  # on by default
+        selected = suggest(self.fresh(self.post), Engine(self.site, hold_model_implied=False), complete=self.fake(reply))
+        self.assertEqual(self.items(selected)[('add', 'Warehouse District')], ('rule', True))
+
+    def test_starter_rule_suggests_a_new_district_tag(self):
+        post = self.make_post(501, 'Square', '<p>Hello.</p>', tags=['Moore Square'])
+        result = suggest(self.fresh(post), Engine(self.site), complete=self.fake(self.answer()))
+        self.assertEqual(self.items(result), {('add', 'Moore Square District'): ('rule', True)})
+        self.assertIsNone(result.items[0].ref.wp_id)
+
+    def test_links_start_selected(self):
+        post = self.make_post(502, 'Plaza', '<p>Near <a href="https://dtraleigh.com/tag/charter-square/">it</a>.</p>')
+        result = suggest(self.fresh(post), Engine(self.site), complete=self.fake(self.answer()))
+        self.assertEqual(self.items(result)[('add', 'Charter Square')], ('link', True))
+
+    @mock.patch('ai_lab_dtraleigh.tagging.suggest.SHOW_INFERRED', True)
+    @mock.patch('ai_lab_dtraleigh.tagging.suggest.SHOW_FLAGS', True)
+    def test_group_limit(self):
+        TagGroup.objects.filter(site=self.site).update(max_per_post=1)
+        reply = self.answer(groups=['Warehouse District', 'Moore Square District'])
+        result = suggest(self.fresh(self.post), Engine(self.site), complete=self.fake(reply))
+        districts = [it.ref.name for it in result.items if it.group]
+        self.assertEqual(len(districts), 1)
+        self.assertIn('over the limit of 1', ' '.join(d['why'] for d in result.dropped))
+
+    def test_a_failed_model_call_keeps_what_code_found(self):
+        post = self.make_post(503, 'Plaza', '<p><a href="/tag/charter-square/">Charter Square</a></p>')
+        suggestion = generate(self.fresh(post), complete=self.fake(ConnectionError('Ollama is not running')))
+        self.assertEqual(suggestion.status, Suggestion.ERROR)
+        self.assertIn('Ollama is not running', suggestion.error)
+        self.assertEqual([t.name for t in suggestion.tags.all()], ['Charter Square'])
+
+    def test_a_reply_that_is_not_json(self):
+        complete = self.fake('Sure! Here are some tags')
+        result = suggest(self.fresh(self.post), Engine(self.site), complete=complete)
+        self.assertIn("wasn't the JSON", result.error)
+        self.assertIn('after 2 attempt(s)', result.error)
+        self.assertEqual(len(complete.calls), 2)
+        self.assertEqual(result.raw_output, 'Sure! Here are some tags')    # kept, to see what went wrong
+
+    def test_a_cut_off_loop_is_retried_with_some_randomness(self):
+        replies = iter(['{"tags": [{"name": "Union Station", "reason": "x"}, {"name": "Union Station", "rea',
+                        json.dumps(self.answer(tags=['Union Station']))])
+        complete = self.fake(lambda messages: next(replies))
+        result = suggest(self.fresh(self.post), Engine(self.site), complete=complete)
+        self.assertEqual(result.error, '')
+        self.assertIn('Union Station', [it.ref.name for it in result.items])
+        first, second = (c['options'] for c in complete.calls)
+        self.assertEqual((first['temperature'], second['temperature']), (0, 0.3))
+        self.assertEqual(second['num_predict'], 4096)
+
+    def test_a_timeout_is_not_retried(self):
+        complete = self.fake(TimeoutError('timed out'))
+        result = suggest(self.fresh(self.post), Engine(self.site), complete=complete)
+        self.assertIn('timed out', result.error)
+        self.assertEqual(len(complete.calls), 1)
+
+    def test_regenerate_reapply_and_stale(self):
+        complete = self.fake(self.answer(tags=['Union Station']))
+        first = generate(self.fresh(self.post), complete=complete)
+        second = generate(self.fresh(self.post), complete=complete)
+        first.refresh_from_db()
+        self.assertEqual((first.is_current, second.is_current), (False, True))
+        self.assertEqual(stale_reasons(second, Engine(self.site)), [])
+
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=2, target_wp_id=6,
+                               target_name='Warehouse District')
+        engine = Engine(self.site)
+        self.assertEqual(stale_reasons(second, engine), ['rules changed'])
+        reapply(second, engine)
+        self.assertEqual(len(complete.calls), 2)          # no new model call
+        self.assertEqual(stale_reasons(second, engine), [])
+        self.assertIn(('Warehouse District', 'rule'), [(t.name, t.source) for t in second.tags.all()])
+
+        WPPost.objects.filter(pk=self.post.pk).update(content_hash='edited')
+        second.refresh_from_db()
+        self.assertEqual(stale_reasons(Suggestion.objects.get(pk=second.pk), engine), ['post edited'])
+
+
+class DistrictTests(Phase3TestCase):
+    def test_setup(self):
+        group, made = district_tools.setup_districts(self.site)
+        self.assertEqual(made, {'group': 1, 'districts': 6, 'implies': 2, 'never': 1})
+        members = {m.name: m.tag_wp_id for m in group.members.all()}
+        self.assertEqual(members['Capital District'], 7)          # the Government District tag, until it's renamed
+        self.assertEqual(members['Warehouse District'], 6)
+        self.assertIsNone(members['Fayetteville Street District'])
+        self.assertEqual(sorted(TagRule.objects.filter(site=self.site, rule_type=TagRule.IMPLIES)
+                                .values_list('source_wp_id', 'target_name')),
+                         [(1, 'Moore Square District'), (13, 'Fayetteville Street District')])
+        _, again = district_tools.setup_districts(self.site)
+        self.assertEqual(again, {'group': 0, 'districts': 0, 'implies': 0, 'never': 0})
+
+    def test_guess_confirm_dismiss_reopen(self):
+        group, _ = district_tools.setup_districts(self.site)
+        self.make_post(510, 'The Dillon tops out', '<p>x</p>', tags=['The Dillon'])
+
+        def reply(messages):
+            prompt = messages[0]['content']
+            self.assertIn('"The Dillon tops out"', prompt)
+            self.assertIn('- Warehouse District: West of', prompt)
+            return {'tags': [{'tag': 'The Dillon', 'district': 'Warehouse District', 'reason': 'West Street'},
+                             {'tag': 'Parking', 'district': 'none', 'reason': 'a topic'}]}
+        before = len(district_tools.mappable_tags(group))
+        made, left = district_tools.guess_districts(group, complete=self.fake(reply))
+        self.assertEqual((made, left), (before, 0))
+        dillon = group.guesses.get(tag_name='The Dillon')
+        self.assertEqual(dillon.member.name, 'Warehouse District')
+        self.assertIsNone(group.guesses.get(tag_name='Parking').member)
+        self.assertEqual(group.guesses.get(tag_name='Union Station').reason, 'The model gave no answer for this tag.')
+        self.assertFalse(group.guesses.filter(tag_name='Restaurants').exists())   # named like a category
+
+        rule = district_tools.confirm_guess(dillon, dillon.member)
+        self.assertEqual((rule.rule_type, rule.source_wp_id, rule.target_wp_id), (TagRule.IMPLIES, 5, 6))
+        self.assertEqual(GroupGuess.objects.get(pk=dillon.pk).status, GroupGuess.CONFIRMED)
+        district_tools.reopen_guess(GroupGuess.objects.get(pk=dillon.pk))
+        self.assertFalse(TagRule.objects.filter(pk=rule.pk).exists())
+        parking = group.guesses.get(tag_name='Parking')
+        district_tools.confirm_guess(parking, None)
+        self.assertEqual(GroupGuess.objects.get(pk=parking.pk).status, GroupGuess.DISMISSED)
+
+    def test_mappable_tags_leave_out_districts_mapped_and_blocked_tags(self):
+        group, _ = district_tools.setup_districts(self.site)
+        names = {t.name for t in district_tools.mappable_tags(group)}
+        self.assertFalse(names & {'Warehouse District', 'Government District', 'Moore Square', 'Fayetteville Street',
+                                  'video'})
+        self.assertIn('The Dillon', names)
+
+
+class EvaluateTests(Phase3TestCase):
+    def test_scores(self):
+        GoldenPost.objects.create(post=self.post, base_tag_ids=[3], tag_wp_ids=[2, 3], new_tag_names=['Dillon Plaza'])
+        reply = self.answer(tags=['Union Station', 'Charter Square'], new_tags=['Dillon Plaza'])
+        report = evaluate(self.site, complete=self.fake(reply))
+        pre = report.preselected
+        self.assertEqual((pre.right, pre.wrong, pre.missed), (1, 1, 1))     # Dillon Plaza is new, so not pre-selected
+        self.assertEqual((report.everything.right, report.everything.missed), (2, 0))
+        self.assertEqual(report.sources['model'].precision, 0.5)
+        self.assertEqual(report.new_proposed, 1)
+        self.assertEqual(report.as_dict()['preselected']['precision'], 0.5)
+
+    def test_scores_each_implies_rule(self):
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=2, target_wp_id=6,
+                               target_name='Warehouse District')
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=3, target_wp_id=7,
+                               target_name='Government District')
+        GoldenPost.objects.create(post=self.post, base_tag_ids=[3], tag_wp_ids=[2, 3, 6])
+        report = evaluate(self.site, complete=self.fake(self.answer(tags=['Union Station'])))
+        scores = {rule: (s.right, s.wrong) for rule, s in report.implies.items()}
+        self.assertEqual(scores, {'Union Station implies Warehouse District': (1, 0),
+                                  'Transit implies Government District': (0, 1)})
+        self.assertIn('Government District (rule: Transit) x', report.rows[0]['preselected'])
+
+    def test_both_hold_settings_are_scored_on_one_model_answer(self):
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=4, target_wp_id=6,
+                               target_name='Warehouse District')
+        GoldenPost.objects.create(post=self.post, base_tag_ids=[3], tag_wp_ids=[2, 3])
+        complete = self.fake(self.answer(tags=['Union Station', 'Charter Square']))   # Charter Square is wrong
+        selected, held = evaluate_holds(self.site, complete=complete)
+        self.assertEqual(len(complete.calls), 1)
+        self.assertEqual((selected.preselected.right, selected.preselected.wrong), (1, 2))
+        self.assertEqual((held.preselected.right, held.preselected.wrong), (1, 1))
+        self.assertIn('Warehouse District (rule: Charter Square, held) x', held.rows[0]['unselected'])
+        self.assertTrue(held.label.endswith('model-implied held'))
+
+
+class Phase3ViewTests(Phase3TestCase):
+    def setUp(self):
+        super().setUp()
+        self.staff = get_user_model().objects.create_user('staff', is_staff=True)
+        self.client.force_login(self.staff)
+
+    def test_pages_need_staff_and_writes_need_post(self):
+        urls = [reverse('ai_lab_dtraleigh:rules'), reverse('ai_lab_dtraleigh:districts'),
+                reverse('ai_lab_dtraleigh:post', args=[self.post.pk])]
+        for url in urls:
+            self.assertEqual(self.client.get(url).status_code, 200, url)
+        self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:post_suggest', args=[self.post.pk])).status_code, 405)
+        self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:districts_guess')).status_code, 405)
+        self.client.force_login(get_user_model().objects.create_user('someone'))
+        for url in urls:
+            self.assertEqual(self.client.get(url).status_code, 403, url)
+
+    def test_generate_from_the_posts_page_then_view_it(self):
+        complete = self.fake(self.answer(tags=['Union Station']))
+        with mock.patch('ai_lab_chatbot.mycroft.client.complete_chat', complete):
+            response = self.client.post(reverse('ai_lab_dtraleigh:post_suggest', args=[self.post.pk]),
+                                        HTTP_ACCEPT='application/json')
+        data = response.json()
+        self.assertEqual((data['status'], [t['name'] for t in data['tags'] if t['selected']]),
+                         ('suggested', ['Union Station']))
+        self.assertEqual(Suggestion.objects.get(post=self.post).username, 'staff')
+        page = self.client.get(reverse('ai_lab_dtraleigh:posts'))
+        self.assertContains(page, 'dtr-chip-on')
+        self.assertContains(page, '1 with suggestions')
+        detail = self.client.get(reverse('ai_lab_dtraleigh:post', args=[self.post.pk]))
+        self.assertContains(detail, 'raw answer')
+        self.assertContains(detail, 'Union Station')
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:posts') + '?suggestion=none'), 'No posts match')
+
+    def test_golden_answer(self):
+        url = reverse('ai_lab_dtraleigh:post', args=[self.post.pk])
+        self.client.post(url, {'action': 'golden_save', 'keep': ['3'], 'extra': 'union station, Dillon Plaza',
+                               'notes': 'checked'})
+        golden = GoldenPost.objects.get(post=self.post)
+        self.assertEqual((golden.base_tag_ids, golden.tag_wp_ids, golden.new_tag_names, golden.username),
+                         ([3], [2, 3], ['Dillon Plaza'], 'staff'))
+        self.assertContains(self.client.get(url), 'value="Union Station, Dillon Plaza"')
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:posts') + '?golden=1'), 'The Dillon is open')
+        self.client.post(url, {'action': 'golden_remove'})
+        self.assertFalse(GoldenPost.objects.exists())
+
+    def test_rules_page(self):
+        url = reverse('ai_lab_dtraleigh:rules')
+        self.client.post(url, {'action': 'add', 'rule_type': 'implies', 'source': 'charter square',
+                               'target': 'Fayetteville Street District'})
+        rule = TagRule.objects.get(site=self.site)
+        self.assertEqual((rule.source_wp_id, rule.target_wp_id, rule.target_name),
+                         (4, None, 'Fayetteville Street District'))
+        response = self.client.post(url, {'action': 'add', 'rule_type': 'implies', 'source': 'Nowhere',
+                                          'target': 'Transit'}, follow=True)
+        self.assertContains(response, 'has no tag named')
+        self.assertContains(response, 'new tag')
+        self.client.post(url, {'action': 'toggle', 'rule': rule.pk})
+        self.assertFalse(TagRule.objects.get(pk=rule.pk).is_active)
+        self.client.post(url, {'action': 'delete', 'rule': rule.pk})
+        self.assertFalse(TagRule.objects.exists())
+
+    def test_districts_page(self):
+        url = reverse('ai_lab_dtraleigh:districts')
+        self.assertContains(self.client.get(url), 'Set up the districts')
+        self.client.post(url, {'action': 'setup'})
+        self.assertContains(self.client.get(url), 'Uses the tag <strong>Government District</strong>')
+        reply = {'tags': [{'tag': 'The Dillon', 'district': 'Warehouse District', 'reason': 'West Street'}]}
+        with mock.patch('ai_lab_chatbot.mycroft.client.complete_chat', self.fake(reply)):
+            data = self.client.post(reverse('ai_lab_dtraleigh:districts_guess')).json()
+        self.assertGreater(data['made'], 0)
+        guess = GroupGuess.objects.get(tag_name='The Dillon')
+        warehouse = TagGroupMember.objects.get(name='Warehouse District')
+        self.client.post(url, {'action': 'decide', 'selected': [guess.pk], f'district_{guess.pk}': warehouse.pk})
+        self.assertTrue(TagRule.objects.filter(rule_type=TagRule.IMPLIES, source_wp_id=5, target_wp_id=6).exists())
+        self.assertContains(self.client.get(url + '?show=confirmed'), 'The Dillon')
+
+    def test_guess_view_reports_a_model_failure(self):
+        district_tools.setup_districts(self.site)
+        with mock.patch('ai_lab_chatbot.mycroft.client.complete_chat', self.fake(ConnectionError('down'))):
+            response = self.client.post(reverse('ai_lab_dtraleigh:districts_guess'))
+        self.assertEqual(response.status_code, 502)
+        self.assertIn('down', response.json()['error'])
+
+
+class Phase3CommandTests(Phase3TestCase):
+    def call(self, *args):
+        from django.core.management import call_command
+        out = io.StringIO()
+        call_command(*args, stdout=out)
+        return out.getvalue()
+
+    def test_dtr_suggest_resumes_where_it_stopped(self):
+        self.make_post(520, 'Second', '<p>Union Station</p>', tags=['Transit'])
+        complete = self.fake(self.answer(tags=['Union Station']))
+        with mock.patch('ai_lab_chatbot.mycroft.client.complete_chat', complete):
+            out = self.call('dtr_suggest', '--site', 'dev', '--limit', '1')
+            self.assertIn('[1/1]', out)
+            self.assertEqual(Suggestion.objects.count(), 1)
+            self.call('dtr_suggest', '--site', 'dev')
+            self.assertEqual(Suggestion.objects.filter(is_current=True).count(), 2)
+            self.assertIn('Nothing to do', self.call('dtr_suggest', '--site', 'dev'))
+        self.assertIn('Re-applied the rules to 2', self.call('dtr_suggest', '--site', 'dev', '--reapply'))
+
+    def test_dtr_eval_and_dtr_districts(self):
+        GoldenPost.objects.create(post=self.post, base_tag_ids=[3], tag_wp_ids=[2, 3])
+        with mock.patch('ai_lab_chatbot.mycroft.client.complete_chat', self.fake(self.answer(tags=['Union Station']))):
+            out = self.call('dtr_eval', '--site', 'dev', '--rules', 'both')
+        self.assertIn('rules on', out)
+        self.assertIn('rules off', out)
+        self.assertIn('Pre-selected     precision 100%', out)
+        reply = {'tags': [{'tag': 'The Dillon', 'district': 'Warehouse District', 'reason': 'x'}]}
+        with mock.patch('ai_lab_chatbot.mycroft.client.complete_chat', self.fake(reply)):
+            out = self.call('dtr_districts', '--site', 'dev', '--setup', '--guess', '--limit', '2')
+        self.assertIn('2 guess(es) made', out)
+
+    def test_dtr_districts_redo_keeps_decided_guesses(self):
+        reply = {'tags': [{'tag': 'The Dillon', 'district': 'Warehouse District', 'reason': 'x'}]}
+        with mock.patch('ai_lab_chatbot.mycroft.client.complete_chat', self.fake(reply)):
+            self.call('dtr_districts', '--site', 'dev', '--setup', '--guess')
+            guesses = list(GroupGuess.objects.order_by('pk'))
+            GroupGuess.objects.filter(pk=guesses[0].pk).update(status=GroupGuess.DISMISSED)
+            kept = guesses[0].tag_wp_id
+            self.assertIn('0 guess(es) made', self.call('dtr_districts', '--site', 'dev', '--guess'))
+            out = self.call('dtr_districts', '--site', 'dev', '--guess', '--redo')
+        self.assertIn(f'Deleted {len(guesses) - 1} unconfirmed', out)
+        self.assertEqual(GroupGuess.objects.get(tag_wp_id=kept).status, GroupGuess.DISMISSED)

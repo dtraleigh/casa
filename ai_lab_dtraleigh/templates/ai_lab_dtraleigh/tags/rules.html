@@ -1,0 +1,139 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Rules{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<div class="d-flex flex-wrap align-items-start gap-3 mb-3">
+    <div>
+        <h1 class="h3 mb-1">Rules for {{ site.name }}</h1>
+        <p class="small text-body-secondary mb-0">
+            Code applies these to every suggestion; the model is never trusted to remember them.
+            Changing a rule doesn't need new suggestions: "Re-apply rules" recalculates the rule-based tags in seconds.
+            Only guidance and the district descriptions change the prompt, and suggestions made before such a change show as stale.
+        </p>
+    </div>
+    <form method="post" class="ms-auto">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="reapply">
+        <button type="submit" class="btn btn-sm btn-outline-primary"
+                title="Recalculate rule-based tags in suggestions made with older rules. No model calls.">
+            <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Re-apply rules
+        </button>
+        <div class="small text-body-secondary mt-1">{{ outdated }} of {{ suggestions }} suggestion(s) use older rules</div>
+    </form>
+</div>
+
+<datalist id="dtr-tag-names">{% for name in tag_names %}<option value="{{ name }}">{% endfor %}</datalist>
+
+<div class="card mb-4">
+    <div class="card-body">
+        <h2 class="h6">Add a rule</h2>
+        <form method="post" class="row g-2 align-items-end">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="add">
+            <div class="col-12 col-md-2">
+                <label class="form-label small mb-0" for="r-type">Kind</label>
+                <select class="form-select form-select-sm" id="r-type" name="rule_type">
+                    {% for s in sections %}<option value="{{ s.type }}">{{ s.label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-6 col-md-2 dtr-field" data-for="implies">
+                <label class="form-label small mb-0" for="r-source">Posts tagged</label>
+                <input class="form-control form-control-sm" id="r-source" name="source" list="dtr-tag-names" autocomplete="off">
+            </div>
+            <div class="col-6 col-md-2 dtr-field" data-for="alias">
+                <label class="form-label small mb-0" for="r-phrase">Phrase in the post</label>
+                <input class="form-control form-control-sm" id="r-phrase" name="phrase" maxlength="200">
+            </div>
+            <div class="col-6 col-md-2 dtr-field" data-for="implies alias never">
+                <label class="form-label small mb-0" for="r-target">Tag</label>
+                <input class="form-control form-control-sm" id="r-target" name="target" list="dtr-tag-names" autocomplete="off"
+                       title="An existing tag, or a new name. A new tag is created in WordPress the first time an approved post uses it.">
+            </div>
+            <div class="col-12 col-md-4 dtr-field" data-for="guidance">
+                <label class="form-label small mb-0" for="r-text">Guidance for the model</label>
+                <input class="form-control form-control-sm" id="r-text" name="text" placeholder="Prefer Transit over Bus.">
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small mb-0" for="r-notes">Notes</label>
+                <input class="form-control form-control-sm" id="r-notes" name="notes" maxlength="300">
+            </div>
+            <div class="col-auto"><button type="submit" class="btn btn-sm btn-primary">Add</button></div>
+            <div class="col-12 small text-body-secondary" id="r-help"></div>
+        </form>
+    </div>
+</div>
+
+{% for s in sections %}
+<h2 class="h5 mt-4" id="{{ s.type }}">{{ s.label }} <span class="badge text-bg-light border">{{ s.rows|length }}</span></h2>
+<p class="small text-body-secondary mb-2">{{ s.help }}</p>
+{% if s.rows %}
+<div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <tbody>
+        {% for row in s.rows %}
+            {% with rule=row.rule %}
+            <tr class="{% if not rule.is_active %}text-body-secondary{% endif %}">
+                <td>
+                    {% if rule.rule_type == 'implies' %}
+                        {{ row.source }} &rArr; <strong>{{ row.target.name }}</strong>
+                    {% elif rule.rule_type == 'alias' %}
+                        "{{ rule.phrase }}" &rArr; <strong>{{ row.target.name }}</strong>
+                    {% elif rule.rule_type == 'never' %}
+                        <strong>{{ row.target.name }}</strong>
+                    {% else %}
+                        {{ rule.text }}
+                    {% endif %}
+                    {% if row.target and row.target.is_new %}<span class="badge text-bg-light border" title="Created in WordPress the first time an approved post uses it">new tag</span>{% endif %}
+                    {% if not rule.is_active %}<span class="badge text-bg-secondary">off</span>{% endif %}
+                </td>
+                <td class="small text-body-secondary">
+                    {{ rule.notes }}
+                    {% if rule.batch_id %}<a href="{% url 'ai_lab_dtraleigh:batch' rule.batch_id %}">from merge #{{ rule.batch_id }}</a>{% endif %}
+                </td>
+                <td class="text-end text-nowrap">
+                    <form method="post" class="d-inline">
+                        {% csrf_token %}
+                        <input type="hidden" name="rule" value="{{ rule.pk }}">
+                        <button type="submit" name="action" value="toggle" class="btn btn-sm btn-link py-0">{% if rule.is_active %}Turn off{% else %}Turn on{% endif %}</button>
+                        <button type="submit" name="action" value="delete" class="btn btn-sm btn-link py-0 text-danger"
+                                onclick="return confirm('Delete this rule?');">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endwith %}
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+    <p class="small text-body-secondary">None yet.</p>
+{% endif %}
+{% endfor %}
+
+<h2 class="h5 mt-4">Tag groups</h2>
+{% for g in groups %}
+    <p class="mb-1"><strong>{{ g.group.name }}</strong>: {{ g.members|length }} member(s),
+        {% if g.group.max_per_post %}at most {{ g.group.max_per_post }} per post{% else %}no limit per post{% endif %}.
+        <a href="{% url 'ai_lab_dtraleigh:districts' %}">Edit on the Districts page</a></p>
+{% empty %}
+    <p class="small text-body-secondary">None yet. <a href="{% url 'ai_lab_dtraleigh:districts' %}">Set up the districts</a>.</p>
+{% endfor %}
+
+<script>
+(function () {
+    const kind = document.getElementById('r-type');
+    const texts = { {% for s in sections %}'{{ s.type }}': '{{ s.help|escapejs }}',{% endfor %} };
+    function update() {
+        document.querySelectorAll('.dtr-field').forEach(el => {
+            el.hidden = !el.dataset.for.split(' ').includes(kind.value);
+        });
+        document.getElementById('r-help').textContent = texts[kind.value] || '';
+    }
+    kind.addEventListener('change', update);
+    update();
+})();
+</script>
+{% endblock %}

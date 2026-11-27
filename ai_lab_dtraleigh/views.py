@@ -7,13 +7,16 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.db.models import Count, Prefetch
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
-from ai_lab_dtraleigh.models import MissingCredentials, Site, WPCategory, WPPost, WPTag
+from ai_lab_dtraleigh.models import (
+    GoldenPost, MissingCredentials, Site, SuggestedTag, Suggestion, WPCategory, WPPost, WPTag,
+)
+from ai_lab_dtraleigh.tagging.suggest import Engine, stale_reasons
 from ai_lab_dtraleigh.tools import TOOLS
 from ai_lab_dtraleigh.wordpress.client import WordPressError
 from ai_lab_dtraleigh.wordpress.sync import sync_site
@@ -22,6 +25,9 @@ logger = logging.getLogger(__name__)
 
 SESSION_SITE_KEY = 'dtraleigh_site'
 POSTS_PER_PAGE = 50
+SUGGESTION_FILTERS = [
+    ('none', 'Not started'), ('suggested', 'Suggested'), ('stale', 'Stale'), ('error', 'Error'),
+]
 
 
 def staff_required(view):
@@ -99,6 +105,8 @@ def posts_view(request):
         'tag': request.GET.get('tag', '').strip(),
         'untagged': request.GET.get('untagged') == '1',
         'q': request.GET.get('q', '').strip(),
+        'suggestion': request.GET.get('suggestion', ''),
+        'golden': request.GET.get('golden') == '1',
     }
     if filters['status'] in dict(WPPost.STATUS_CHOICES):
         posts = posts.filter(status=filters['status'])
@@ -117,17 +125,46 @@ def posts_view(request):
         posts = posts.filter(tags__isnull=True)
     if filters['q']:
         posts = posts.filter(title__icontains=filters['q'])
+    engine = Engine(site)
+    current = Suggestion.objects.filter(post=OuterRef('pk'), is_current=True)
+    if filters['suggestion'] == 'none':
+        posts = posts.filter(~Exists(current))
+    elif filters['suggestion'] in (Suggestion.SUGGESTED, Suggestion.ERROR):
+        posts = posts.filter(Exists(current.filter(status=filters['suggestion'])))
+    elif filters['suggestion'] == 'stale':
+        # The same checks as stale_reasons, except "tags changed", which "Re-apply rules" handles.
+        posts = posts.filter(Exists(current.filter(
+            ~Q(rules_hash=engine.rules_hash) | ~Q(content_hash=OuterRef('content_hash'))
+            | (Q(status=Suggestion.SUGGESTED) & (~Q(prompt_hash=engine.prompt_hash)
+                                                  | ~Q(prompt_version=engine.prompt_version))))))
+    else:
+        filters['suggestion'] = ''
+    if filters['golden']:
+        posts = posts.filter(golden__isnull=False)
 
-    posts = posts.select_related('site').prefetch_related(
+    posts = posts.select_related('site', 'golden').prefetch_related(
         Prefetch('tags', queryset=WPTag.objects.order_by('name')),
         Prefetch('categories', queryset=WPCategory.objects.order_by('name')),
+        Prefetch('suggestions', queryset=Suggestion.objects.filter(is_current=True).prefetch_related('tags'),
+                 to_attr='current_suggestions'),
     )
     page = Paginator(posts, POSTS_PER_PAGE).get_page(request.GET.get('page'))
+    rows = list(page.object_list)
+    for post in rows:
+        post.suggestion = post.current_suggestions[0] if post.current_suggestions else None
+        post.stale = (stale_reasons(post.suggestion, engine, tag_ids=[t.wp_id for t in post.tags.all()])
+                      if post.suggestion else [])
+        post.suggested = ([t for t in post.suggestion.tags.all() if t.kind == SuggestedTag.ADD]
+                          if post.suggestion else [])
 
     status_counts = dict(site_posts.values_list('status').annotate(n=Count('id')).order_by())
     return _render(request, 'ai_lab_dtraleigh/tags/posts.html', {
         'page': page,
+        'rows': rows,
         'filters': filters,
+        'suggestion_filters': SUGGESTION_FILTERS,
+        'suggested_posts': Suggestion.objects.filter(post__site=site, is_current=True).count(),
+        'golden_posts': GoldenPost.objects.filter(post__site=site).count(),
         'tag': tag,
         'filtered': any(filters.values()),
         'total_posts': site_posts.count(),

@@ -1,0 +1,3 @@
+{# One suggested tag, `t`. Filled: starts selected. Outlined: starts unselected. Dashed: a new tag. Hover for the source and reason. #}
+<span class="badge rounded-pill dtr-chip dtr-src-{{ t.source }}{% if t.selected %} dtr-chip-on{% endif %}{% if t.tag_wp_id is None %} dtr-chip-new{% endif %}"
+      title="{{ t.get_source_display }}{% if t.reason %}: {{ t.reason }}{% endif %}">{{ t.name }}<span class="dtr-chip-source">{{ t.source }}{% if t.tag_wp_id is None %} &middot; new{% endif %}</span></span>

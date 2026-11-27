@@ -2,6 +2,11 @@
 <html lang="en">
 <head>
     {% include 'includes/head.html' %}
+    <meta name="description" content="{% block meta_description %}Casa Home Dashboard{% endblock %}">
+    <title>{% block title %}Casa Dashboard{% endblock %}</title>
+    {# Blocks inside an included file can't be overridden, so page blocks live here, after Bootstrap. #}
+    {% block extra_css %}
+    {% endblock %}
 </head>
 <body>
     {% block navigation %}

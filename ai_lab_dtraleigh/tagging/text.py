@@ -5,8 +5,10 @@ from the classic editor separate paragraphs with blank lines instead of <p>.
 This keeps the words and paragraph breaks, and drops markup, embeds and scripts.
 Image captions are kept, since they are text in the post.
 """
+import html
 import re
 from html.parser import HTMLParser
+from urllib.parse import unquote
 
 # Elements whose contents are not prose.
 SKIP_TAGS = frozenset({'script', 'style', 'noscript', 'iframe', 'object', 'svg', 'template', 'video', 'audio'})
@@ -63,3 +65,59 @@ def html_to_text(raw):
     parser.close()
     lines = [SPACES_RE.sub(' ', line).strip() for line in ''.join(parser.parts).split('\n')]
     return BLANK_LINES_RE.sub('\n\n', '\n'.join(lines)).strip()
+
+
+# -- images and links (Phase 3) ------------------------------------------------------
+
+IMG_RE = re.compile(r'<img\b[^>]*>', re.IGNORECASE)
+ATTR_RE = re.compile(r'''\b(alt|src)\s*=\s*(?:"([^"]*)"|'([^']*)')''', re.IGNORECASE)
+TAG_LINK_RE = re.compile(
+    r'''href\s*=\s*["'](?:https?://(?:[a-z0-9-]+\.)*dtraleigh\.com)?/tag/([^/"'?#]+)''', re.IGNORECASE)
+# Words in image file names that say nothing about the subject.
+FILE_NOISE = frozenset({
+    'img', 'image', 'images', 'dsc', 'dscn', 'dscf', 'pic', 'photo', 'screen', 'screenshot', 'shot',
+    'web', 'tn', 'thumb', 'scaled', 'edited', 'copy', 'final', 'placeholder', 'ralcon', 'logo', 'untitled',
+    'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+    'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october',
+    'november', 'december', 'fwlink',
+})
+HEX_RE = re.compile(r'^[0-9a-f]{16,}$')
+
+
+def _clean_file_name(src):
+    """'.../ralcon_Oct_26_nc_education_campus-1024x683.jpg' -> 'nc education campus'."""
+    name = html.unescape(src).split('?', 1)[0].rstrip('/').rsplit('/', 1)[-1]
+    name = unquote(name).rsplit('.', 1)[0]
+    name = re.sub(r'-\d+x\d+$|-scaled$|-e\d{10,}$', '', name)
+    words = []
+    for word in re.split(r'[^A-Za-z0-9]+', name):
+        word = re.sub(r'\d+$', '', word.lower()) if not word.isdigit() else word
+        if not word or HEX_RE.match(word) or word in FILE_NOISE or (word.isdigit() and len(word) <= 2):
+            continue
+        words.append(word)
+    return ' '.join(words)
+
+
+def image_text(raw):
+    """(alt texts, cleaned file names) of the post's images, each without repeats."""
+    alts, files = [], []
+    for img in IMG_RE.findall(raw or ''):
+        attrs = {m.group(1).lower(): html.unescape(m.group(2) if m.group(2) is not None else m.group(3))
+                 for m in ATTR_RE.finditer(img)}
+        alt = SPACES_RE.sub(' ', attrs.get('alt', '')).strip()
+        if alt and alt not in alts:
+            alts.append(alt)
+        file_name = _clean_file_name(attrs.get('src', ''))
+        if len(file_name) >= 4 and file_name not in files:
+            files.append(file_name)
+    return alts, files
+
+
+def linked_tag_slugs(raw):
+    """Slugs of the tag pages the post links to, in order, without repeats."""
+    seen = []
+    for slug in TAG_LINK_RE.findall(raw or ''):
+        slug = unquote(slug).lower()
+        if slug not in seen:
+            seen.append(slug)
+    return seen

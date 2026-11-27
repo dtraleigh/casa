@@ -1,7 +1,13 @@
 {% with name=request.resolver_match.url_name %}
 <ul class="nav nav-tabs mb-3">
     <li class="nav-item">
-        <a class="nav-link {% if name == 'posts' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:posts' %}">Posts</a>
+        <a class="nav-link {% if name == 'posts' or name == 'post' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:posts' %}">Posts</a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link {% if name == 'rules' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:rules' %}">Rules</a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link {% if name == 'districts' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:districts' %}">Districts</a>
     </li>
     <li class="nav-item">
         <a class="nav-link {% if name == 'cleanup' %}active{% endif %}" href="{% url 'ai_lab_dtraleigh:cleanup' %}">Cleanup</a>

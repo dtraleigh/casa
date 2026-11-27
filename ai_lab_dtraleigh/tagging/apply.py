@@ -19,7 +19,8 @@ from django.db.models import Max, Q
 from django.utils import timezone
 
 from ai_lab_dtraleigh.models import (
-    CategoryConversion, Change, ChangeBatch, TagMerge, TagRule, WPCategory, WPPost, WPTag,
+    CategoryConversion, Change, ChangeBatch, GoldenPost, TagGroupMember, TagMerge, TagRule, WPCategory, WPPost,
+    WPTag,
 )
 from ai_lab_dtraleigh.tagging.merge import PlanError, plan_batch
 from ai_lab_dtraleigh.wordpress.client import WordPressError
@@ -311,13 +312,29 @@ def _after_merge(batch):
         if name.lower() != final.lower() and not exists:
             TagRule.objects.create(site=batch.site, rule_type=TagRule.ALIAS, phrase=name, target_wp_id=keeper,
                                    target_name=final, batch=batch, notes=f'Added by merge batch #{batch.pk}.')
-    # Rules that pointed at a deleted tag now point at the one that was kept.
+    # Rules and tag-group members that pointed at a deleted tag now point at the one that was kept.
+    deleted_ids = [c.wp_id for c in deleted]
     local = []
-    for rule in TagRule.objects.filter(site=batch.site, is_active=True,
-                                       target_wp_id__in=[c.wp_id for c in deleted]):
+    for rule in TagRule.objects.filter(site=batch.site, target_wp_id__in=deleted_ids):
         local.append({'retarget': rule.pk, 'target_wp_id': rule.target_wp_id, 'target_name': rule.target_name})
         rule.target_wp_id, rule.target_name = keeper, final
         _save(rule, 'target_wp_id', 'target_name')
+    for rule in TagRule.objects.filter(site=batch.site, source_wp_id__in=deleted_ids):
+        local.append({'resource': rule.pk, 'source_wp_id': rule.source_wp_id})
+        rule.source_wp_id = keeper
+        _save(rule, 'source_wp_id')
+    for member in TagGroupMember.objects.filter(group__site=batch.site, tag_wp_id__in=deleted_ids):
+        local.append({'remember': member.pk, 'tag_wp_id': member.tag_wp_id})
+        member.tag_wp_id = keeper
+        _save(member, 'tag_wp_id')
+    # Hand-tagged answers too, so an answer-key post marked before the merge still scores correctly.
+    gone = set(deleted_ids)
+    for golden in GoldenPost.objects.filter(post__site=batch.site):
+        if gone & (set(golden.tag_wp_ids) | set(golden.base_tag_ids)):
+            local.append({'regold': golden.pk, 'tag_wp_ids': golden.tag_wp_ids, 'base_tag_ids': golden.base_tag_ids})
+            golden.tag_wp_ids = sorted({keeper if i in gone else i for i in golden.tag_wp_ids})
+            golden.base_tag_ids = sorted({keeper if i in gone else i for i in golden.base_tag_ids})
+            _save(golden, 'tag_wp_ids', 'base_tag_ids')
     if local:
         batch.local_changes = [*batch.local_changes, *local]
         _save(batch, 'local_changes')
@@ -330,10 +347,22 @@ def _after_undo(undo):
     _save(original, 'undone_at')
     original.changes.filter(status=Change.DONE).update(undone_at=now)
     TagRule.objects.filter(batch=original).delete()
+    # The recreated tags have new IDs, so what pointed at an old tag now points at its replacement.
+    new_ids = {int(k.split(':', 1)[1]): v for k, v in undo.remap.items() if k.startswith('tags:')}
     for item in original.local_changes:
         if 'retarget' in item:
-            TagRule.objects.filter(pk=item['retarget']).update(target_wp_id=item['target_wp_id'],
-                                                               target_name=item['target_name'])
+            TagRule.objects.filter(pk=item['retarget']).update(
+                target_wp_id=new_ids.get(item['target_wp_id'], item['target_wp_id']), target_name=item['target_name'])
+        elif 'resource' in item:
+            TagRule.objects.filter(pk=item['resource']).update(
+                source_wp_id=new_ids.get(item['source_wp_id'], item['source_wp_id']))
+        elif 'remember' in item:
+            TagGroupMember.objects.filter(pk=item['remember']).update(
+                tag_wp_id=new_ids.get(item['tag_wp_id'], item['tag_wp_id']))
+        elif 'regold' in item:
+            GoldenPost.objects.filter(pk=item['regold']).update(
+                tag_wp_ids=sorted(new_ids.get(i, i) for i in item['tag_wp_ids']),
+                base_tag_ids=sorted(new_ids.get(i, i) for i in item['base_tag_ids']))
     if original.merge_id:
         original.merge.status = TagMerge.UNDONE
         _save(original.merge, 'status')
