@@ -1,0 +1,26 @@
+{# Styles for the Review table and the group page. Bootstrap 5.3 colours table cells through --bs-table-bg-*. #}
+<style>
+    .review-table td { vertical-align: top; }
+    .review-table .col-date { white-space: nowrap; }
+    .review-table .col-title { min-width: 12rem; }
+    .review-table .col-tags { min-width: 11rem; }
+    .review-table .col-suggested { min-width: 18rem; }
+    .review-table .col-status { min-width: 7rem; }
+    .review-table .dtr-add { max-width: 16rem; }
+    button.dtr-chip { cursor: pointer; line-height: 1.2; }
+    button.dtr-chip:focus-visible { outline: 2px solid var(--bs-primary); outline-offset: 1px; }
+    .dtr-have .dtr-x { margin-left: .35em; opacity: .5; }
+    .dtr-have:hover .dtr-x { opacity: 1; }
+    .dtr-have.dtr-removed { text-decoration: line-through; border-color: var(--bs-danger); color: var(--bs-danger-text-emphasis);
+                            background: var(--bs-danger-bg-subtle); }
+    .dtr-chip[disabled] { opacity: .5; text-decoration: line-through; cursor: not-allowed; }
+    .dtr-src-you:not(.dtr-chip-on) { border-color: var(--bs-success); }
+    .dtr-current .dtr-sugg[data-n]::before { content: attr(data-n); font-size: .7em; font-weight: 700; margin-right: .35em;
+                                             opacity: .85; }
+    tr.dtr-current > * { --bs-table-bg-state: var(--bs-primary-bg-subtle); }
+    tr.dtr-current > td:first-child { border-left: 3px solid var(--bs-primary); }
+    tr.dtr-dirty > td:first-child { border-left: 3px solid var(--bs-warning); }
+    tr.dtr-finished:not(.dtr-current) > * { --bs-table-bg-state: var(--bs-tertiary-bg); }
+    tr.dtr-busy { opacity: .5; pointer-events: none; }
+    .dtr-keys kbd { font-size: .75rem; }
+</style>

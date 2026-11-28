@@ -1,0 +1,141 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}New tags{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<h1 class="h3 mb-1">New tags</h1>
+<p class="text-body-secondary small mb-2">
+    Every tag name that doesn't exist yet and was proposed for a post: by the model, or typed by you on the Review page.
+    Names that differ only in capitals, plurals or a leading "The" are counted together. Decide each one once and the
+    decision covers every post it was proposed for:
+</p>
+<ul class="small text-body-secondary mb-3">
+    <li><strong>Approve</strong> with the name in the box. Change the name first to rename it. Type an existing tag's
+        name to merge it into that tag instead.</li>
+    <li><strong>Reject</strong> it, and it's never added to any post, even one where you selected it.</li>
+    <li>An approved tag is added to every post it was proposed for, except where you turned it down on that post.
+        It's created in WordPress when the first post using it is applied (Phase 5). Every new tag gets its own
+        <code>/tag/&hellip;/</code> page on the site, so be choosy: a tag used on only one post adds a page without linking posts together.</li>
+</ul>
+
+<ul class="nav nav-pills small mb-2">
+    {% for key, label, n in tabs %}
+        <li class="nav-item"><a class="nav-link py-1 {% if key == show %}active{% endif %}" href="?show={{ key }}">{{ label }} ({{ n }})</a></li>
+    {% endfor %}
+</ul>
+{% if show != 'planned' %}
+<div class="small mb-2">
+    Proposed for:
+    <a href="?show={{ show }}" class="{% if not size %}fw-semibold{% endif %}">any number of posts</a> &middot;
+    <a href="?show={{ show }}&size=many" class="{% if size == 'many' %}fw-semibold{% endif %}">two or more</a> &middot;
+    <a href="?show={{ show }}&size=one" class="{% if size == 'one' %}fw-semibold{% endif %}">only one</a>
+    {% if show == 'decide' and once %}<span class="text-body-secondary">({{ once }} to decide were proposed for only one post)</span>{% endif %}
+</div>
+{% endif %}
+
+{% if show == 'planned' %}
+    <p class="small text-body-secondary">
+        These new tags come from your rules or districts (an Implies rule or a district whose tag doesn't exist yet), so
+        you decided them when you wrote the rule. They need no decision here; change the rule or the district to change them.
+    </p>
+{% endif %}
+
+{% if not page.object_list %}
+    <p class="text-body-secondary">Nothing here.{% if show == 'decide' %} Every proposed new tag has a decision.{% endif %}</p>
+{% else %}
+<form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    {% if show != 'planned' %}
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <span class="small text-body-secondary">Ticked names:</span>
+        <button type="submit" name="bulk" value="approve" class="btn btn-sm btn-outline-success">Approve as named</button>
+        <button type="submit" name="bulk" value="reject" class="btn btn-sm btn-outline-danger">Reject</button>
+    </div>
+    {% endif %}
+    <div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead>
+            <tr>
+                {% if show != 'planned' %}<th scope="col"><input class="form-check-input" type="checkbox" id="nt-all" aria-label="Tick every name on this page"></th>{% endif %}
+                <th scope="col">Proposed name</th>
+                <th scope="col">Posts</th>
+                <th scope="col">Why</th>
+                {% if show != 'planned' %}<th scope="col">Decision</th>{% endif %}
+            </tr>
+        </thead>
+        <tbody>
+        {% for p in page.object_list %}
+            <tr>
+                {% if show != 'planned' %}<td><input class="form-check-input nt-pick" type="checkbox" name="pick" value="{{ p.key }}" aria-label="Tick {{ p.name }}"></td>{% endif %}
+                <td>
+                    <span class="fw-semibold">{{ p.name }}</span>
+                    {% if p.variants %}<div class="small text-body-secondary">also as: {{ p.variants|join:", " }}</div>{% endif %}
+                </td>
+                <td class="small">
+                    <a href="{{ p.review_url }}">{{ p.posts|length }} post{{ p.posts|length|pluralize }}</a>
+                    <div class="text-body-secondary">
+                        {% if p.by_model %}model: {{ p.by_model|length }}{% endif %}{% if p.by_model and p.by_you %} &middot; {% endif %}{% if p.by_you %}you: {{ p.by_you|length }}{% endif %}
+                    </div>
+                    <div class="text-body-secondary">{% for pk, title in p.sample %}<a class="d-block text-truncate text-body-secondary" style="max-width: 16rem;" href="{% url 'ai_lab_dtraleigh:post' pk %}">{{ title|default:"(no title)" }}</a>{% endfor %}</div>
+                </td>
+                <td class="small">{% for r in p.reasons %}<div>{{ r }}</div>{% empty %}<span class="text-body-secondary">&mdash;</span>{% endfor %}</td>
+                {% if show != 'planned' %}
+                <td>
+                    {% if p.decision %}
+                        <div class="small mb-1">
+                            {% if p.decision.status == 'approved' %}<span class="badge text-bg-success">Approved</span>
+                                {% if p.decision.final_name|lower != p.name|lower %} as <strong>{{ p.decision.final_name }}</strong>{% endif %}
+                            {% elif p.decision.status == 'merged' %}<span class="badge text-bg-info">Merged</span> into <strong>{{ p.decision.merge_name }}</strong>
+                            {% else %}<span class="badge text-bg-danger">Rejected</span>{% endif %}
+                            <span class="text-body-secondary">by {{ p.decision.decided_by_username|default:"?" }}</span>
+                        </div>
+                    {% endif %}
+                    <div class="d-flex flex-wrap gap-1">
+                        <input class="form-control form-control-sm" style="max-width: 15rem;" name="name:{{ p.key }}" list="dtr-tag-names"
+                               autocomplete="off" aria-label="Name for {{ p.name }}"
+                               value="{% if p.decision.status == 'approved' %}{{ p.decision.final_name }}{% elif p.decision.status == 'merged' %}{{ p.decision.merge_name }}{% else %}{{ p.name }}{% endif %}">
+                        <button type="submit" name="act" value="approve:{{ p.key }}" class="btn btn-sm btn-outline-success">Approve</button>
+                        <button type="submit" name="act" value="reject:{{ p.key }}" class="btn btn-sm btn-outline-danger">Reject</button>
+                        {% if p.decision %}<button type="submit" name="act" value="undo:{{ p.key }}" class="btn btn-sm btn-outline-secondary">Undo</button>{% endif %}
+                    </div>
+                </td>
+                {% endif %}
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</form>
+
+{% if page.paginator.num_pages > 1 %}
+<nav aria-label="Pages">
+    <ul class="pagination pagination-sm flex-wrap">
+        {% if page.has_previous %}<li class="page-item"><a class="page-link" href="{% querystring page=page.previous_page_number %}">Previous</a></li>{% endif %}
+        <li class="page-item disabled"><span class="page-link">Page {{ page.number }} of {{ page.paginator.num_pages }}</span></li>
+        {% if page.has_next %}<li class="page-item"><a class="page-link" href="{% querystring page=page.next_page_number %}">Next</a></li>{% endif %}
+    </ul>
+</nav>
+{% endif %}
+{% endif %}
+
+<datalist id="dtr-tag-names">{% for name in tag_index %}<option value="{{ name }}">{% endfor %}</datalist>
+<script>
+(function () {
+    const all = document.getElementById('nt-all');
+    if (all) {
+        all.addEventListener('change', function () {
+            document.querySelectorAll('.nt-pick').forEach(box => { box.checked = this.checked; });
+        });
+    }
+    // Enter in a name box approves that row, not the first button in the form.
+    document.querySelectorAll('input[name^="name:"]').forEach(input => input.addEventListener('keydown', function (event) {
+        if (event.key !== 'Enter') { return; }
+        event.preventDefault();
+        this.parentElement.querySelector('button[value^="approve:"]').click();
+    }));
+})();
+</script>
+{% endblock %}

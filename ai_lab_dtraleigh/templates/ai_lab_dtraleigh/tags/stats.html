@@ -1,0 +1,102 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Stats{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<h1 class="h3 mb-1">Stats: what you kept</h1>
+<p class="text-body-secondary small">
+    How often you kept each kind of suggestion, counted over the posts you approved or skipped
+    ({{ stats.approved }} approved, {{ stats.skipped }} skipped). A skipped post counts as keeping none of its suggestions.
+    It's the answer key's question asked of every post you review, so it shows which sources and rules to trust.
+    Figures from fewer than {{ min_sample }} suggestions are greyed out: too few to go by.
+</p>
+
+{% if not stats.reviews %}
+    <p class="text-body-secondary">Nothing reviewed yet. Approve or skip some posts on the
+        <a href="{% url 'ai_lab_dtraleigh:review' %}">Review</a> page first.</p>
+{% else %}
+
+<div class="row g-3 mb-3">
+    <div class="col-6 col-md-3"><div class="card"><div class="card-body py-2">
+        <div class="small text-body-secondary">Pre-selected and kept</div>
+        <div class="fs-4">{% if stats.preselected.pct is not None %}{{ stats.preselected.pct }}%{% else %}&mdash;{% endif %}</div>
+        <div class="small text-body-secondary">{{ stats.preselected.kept }} of {{ stats.preselected.offered }}: precision</div>
+    </div></div></div>
+    <div class="col-6 col-md-3"><div class="card"><div class="card-body py-2">
+        <div class="small text-body-secondary">Added tags that were pre-selected</div>
+        <div class="fs-4">{% if stats.recall_pct is not None %}{{ stats.recall_pct }}%{% else %}&mdash;{% endif %}</div>
+        <div class="small text-body-secondary">recall, counting the {{ stats.typed }} you typed</div>
+    </div></div></div>
+    <div class="col-6 col-md-3"><div class="card"><div class="card-body py-2">
+        <div class="small text-body-secondary">Tags you typed</div>
+        <div class="fs-4">{{ stats.typed }}</div>
+        <div class="small text-body-secondary">not suggested at all</div>
+    </div></div></div>
+    <div class="col-6 col-md-3"><div class="card"><div class="card-body py-2">
+        <div class="small text-body-secondary">Current tags removed</div>
+        <div class="fs-4">{{ stats.removed }}</div>
+        <div class="small text-body-secondary">on approved posts</div>
+    </div></div></div>
+</div>
+
+<h2 class="h5">By source</h2>
+<p class="small text-body-secondary">
+    "Starts selected" is set per source by <code>PRESELECT</code> in <code>tagging/suggest.py</code>. A source whose
+    pre-selected tags you keep less than about half the time should start unselected; one whose unselected tags you
+    turn on most of the time could start selected. Changing it needs only "Re-apply rules", not the model.
+</p>
+<div class="table-responsive">
+<table class="table table-sm align-middle">
+    <thead>
+        <tr>
+            <th scope="col">Source</th>
+            <th scope="col">Starts</th>
+            <th scope="col" class="text-end">Suggested</th>
+            <th scope="col" class="text-end" title="Of those that started selected, how many you kept">Started selected: kept</th>
+            <th scope="col" class="text-end" title="Of those that started unselected, how many you turned on">Started unselected: turned on</th>
+            <th scope="col" class="text-end">Kept overall</th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for s in stats.by_source %}
+        <tr{% if s.offered < min_sample %} class="text-body-secondary"{% endif %}>
+            <td>{{ s.label }}</td>
+            <td class="small">{% if s.starts_selected is None %}&mdash;{% elif s.starts_selected %}selected{% else %}unselected{% endif %}</td>
+            <td class="text-end">{{ s.offered }}</td>
+            <td class="text-end">{% if s.started_on.offered %}{{ s.started_on.kept }} of {{ s.started_on.offered }} ({{ s.started_on.pct }}%){% else %}&mdash;{% endif %}</td>
+            <td class="text-end">{% if s.started_off.offered %}{{ s.started_off.kept }} of {{ s.started_off.offered }} ({{ s.started_off.pct }}%){% else %}&mdash;{% endif %}</td>
+            <td class="text-end">{{ s.pct }}%</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+
+<h2 class="h5">By Implies rule</h2>
+<p class="small text-body-secondary">
+    Each Implies rule behind a suggestion, and how often you kept what it suggested. A rule you keep turning down is worth
+    turning off on the <a href="{% url 'ai_lab_dtraleigh:rules' %}">Rules</a> page (then "Re-apply rules").
+</p>
+{% if stats.by_rule %}
+<div class="table-responsive">
+<table class="table table-sm align-middle">
+    <thead><tr><th scope="col">Rule</th><th scope="col" class="text-end">Suggested</th><th scope="col" class="text-end">Kept</th></tr></thead>
+    <tbody>
+    {% for rule, tally in stats.by_rule %}
+        <tr class="{% if tally.offered < 5 %}text-body-secondary{% elif tally.pct < 50 %}table-warning{% endif %}">
+            <td>{{ rule }}</td>
+            <td class="text-end">{{ tally.offered }}</td>
+            <td class="text-end">{{ tally.kept }} ({{ tally.pct }}%)</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+<p class="small text-body-secondary">Highlighted: kept less than half the time, over five or more suggestions.</p>
+{% else %}
+    <p class="small text-body-secondary">No rule suggestions among the reviewed posts yet.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

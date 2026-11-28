@@ -1,8 +1,8 @@
 from django.contrib import admin
 
 from ai_lab_dtraleigh.models import (
-    CategoryConversion, Change, ChangeBatch, GoldenPost, GroupGuess, Site, SuggestedTag, Suggestion, TagGroup,
-    TagGroupMember, TagMerge, TagRule, WPCategory, WPPost, WPTag,
+    CategoryConversion, Change, ChangeBatch, GoldenPost, GroupGuess, NewTag, Review, Site, SuggestedTag, Suggestion,
+    TagGroup, TagGroupMember, TagMerge, TagRule, WPCategory, WPPost, WPTag,
 )
 
 
@@ -142,3 +142,18 @@ class GoldenPostAdmin(admin.ModelAdmin):
     list_display = ('post', 'username', 'updated_at')
     list_filter = ('post__site',)
     raw_id_fields = ('post',)
+
+
+@admin.register(Review)
+class ReviewAdmin(admin.ModelAdmin):
+    list_display = ('post', 'status', 'decided_by_username', 'decided_at')
+    list_filter = ('post__site', 'status')
+    search_fields = ('post__title',)
+    raw_id_fields = ('post', 'suggestion')
+
+
+@admin.register(NewTag)
+class NewTagAdmin(admin.ModelAdmin):
+    list_display = ('name', 'status', 'final_name', 'merge_name', 'decided_by_username', 'site')
+    list_filter = ('site', 'status')
+    search_fields = ('name', 'final_name', 'merge_name')

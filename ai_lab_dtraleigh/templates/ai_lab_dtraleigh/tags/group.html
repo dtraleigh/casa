@@ -1,0 +1,111 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Group: {{ label }}{% endblock %}
+
+{% block extra_css %}
+{% include 'ai_lab_dtraleigh/tags/_chip_css.html' %}
+{% include 'ai_lab_dtraleigh/tags/_review_css.html' %}
+{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<div class="mb-2">
+    <a class="small" href="{% url 'ai_lab_dtraleigh:groups' %}">&larr; All groups</a>
+    <h1 class="h4 mb-0 mt-1">
+        {% if kind == 'same' %}Posts tagged exactly: {{ label }}{% else %}Every post tagged {{ label }}{% endif %}
+    </h1>
+    <div class="small text-body-secondary">
+        {{ rows|length }} post{{ rows|length|pluralize }} still to review{% if decided_posts %}, {{ decided_posts }} with choices already saved{% endif %}.
+        Approved and skipped posts aren't in the group any more.
+    </div>
+</div>
+
+{% if not rows %}
+    <div class="alert alert-success">Nothing left to review in this group. <a href="{% url 'ai_lab_dtraleigh:groups' %}">Pick another group</a>.</div>
+{% else %}
+
+<form method="post">
+    {% csrf_token %}
+    {% for name, value in query.items %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <input type="hidden" name="lines" value="{{ lines_total }}">
+
+    <p class="small text-body-secondary mb-2">
+        For each suggestion, choose once for the whole group. "Leave as is" keeps each post as it shows below: what starts
+        selected is added when you approve. "Add where suggested" adds it only to the posts it was suggested for; "Add to
+        every post" adds it to the others too. Choices are saved on each post, so the Review page shows them as well.
+    </p>
+
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <label class="small" for="g-all">Set every line to</label>
+        <select class="form-select form-select-sm w-auto" id="g-all">
+            <option value="">&hellip;</option>
+            {% for value, label in choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+        </select>
+    </div>
+
+    <div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead>
+            <tr>
+                <th scope="col">Suggested tag</th>
+                <th scope="col" class="text-end" title="How many of the group's posts it was suggested for">Suggested for</th>
+                <th scope="col" class="text-end" title="On how many of them it starts selected">Starts selected</th>
+                <th scope="col" class="text-end" title="How many posts it would be added to if you approved now">Added now</th>
+                <th scope="col">From</th>
+                <th scope="col">Your choice</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for line in common %}{% include 'ai_lab_dtraleigh/tags/_group_line.html' %}{% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% if rare %}
+    <details class="mb-3">
+        <summary class="small">{{ rare|length }} suggestion{{ rare|length|pluralize }} made for only one post of the group</summary>
+        <div class="table-responsive">
+        <table class="table table-sm align-middle mt-2">
+            <tbody>
+                {% for line in rare %}{% include 'ai_lab_dtraleigh/tags/_group_line.html' %}{% endfor %}
+            </tbody>
+        </table>
+        </div>
+    </details>
+    {% endif %}
+
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-4">
+        <button type="submit" name="action" value="save" class="btn btn-sm btn-outline-primary">Save choices</button>
+        <button type="submit" name="action" value="approve" class="btn btn-sm btn-success"
+                onclick="return confirm('Approve all {{ rows|length }} post(s) in this group, each as it will show after your choices? You can reopen any of them on the Review page. Nothing is written to WordPress.');">
+            Save and approve all {{ rows|length }}
+        </button>
+        <a class="btn btn-sm btn-link" href="{{ review_url }}">Review these posts one by one instead</a>
+    </div>
+</form>
+
+<h2 class="h6">The posts</h2>
+<div class="table-responsive">
+<table class="table table-sm review-table">
+    <thead><tr><th scope="col">Date</th><th scope="col">Title</th><th scope="col">Current tags</th><th scope="col">As it shows now</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+        <tr>
+            <td class="col-date small">{% if row.post.date_gmt %}{{ row.post.date_gmt|date:"Y-m-d" }}{% else %}&mdash;{% endif %}</td>
+            <td class="col-title"><a href="{% url 'ai_lab_dtraleigh:review' %}?post={{ row.post.pk }}&amp;review=all">{{ row.post.title|default:"(no title)" }}</a>
+                {% if row.stale %}<span class="badge text-bg-secondary" title="{{ row.stale|join:', ' }}">stale</span>{% endif %}</td>
+            <td class="col-tags">{% for e in row.existing %}<span class="badge rounded-pill dtr-chip{% if e.removed %} dtr-have dtr-removed{% endif %}">{{ e.tag.name }}</span>{% empty %}<span class="small text-body-secondary">none</span>{% endfor %}</td>
+            <td class="col-suggested">{% for c in row.chips %}<span class="badge rounded-pill dtr-chip dtr-src-{{ c.source }}{% if c.on %} dtr-chip-on{% endif %}{% if c.is_new %} dtr-chip-new{% endif %}" title="{{ c.title }}">{{ c.name }}<span class="dtr-chip-source">{{ c.source }}{% if c.yours %} &middot; chosen{% endif %}</span></span>{% empty %}<span class="small text-body-secondary">nothing to add</span>{% endfor %}</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+<script>
+document.getElementById('g-all').addEventListener('change', function () {
+    if (!this.value && this.selectedIndex === 0) { return; }
+    document.querySelectorAll('select.g-choice').forEach(select => { select.value = this.value; });
+});
+</script>
+{% endif %}
+{% endblock %}

@@ -19,7 +19,8 @@ from django.db.models import Max, Q
 from django.utils import timezone
 
 from ai_lab_dtraleigh.models import (
-    CategoryConversion, Change, ChangeBatch, GoldenPost, TagGroupMember, TagMerge, TagRule, WPCategory, WPPost,
+    CategoryConversion, Change, ChangeBatch, GoldenPost, NewTag, Review, TagGroupMember, TagMerge, TagRule,
+    WPCategory, WPPost,
     WPTag,
 )
 from ai_lab_dtraleigh.tagging.merge import PlanError, plan_batch
@@ -335,9 +336,39 @@ def _after_merge(batch):
             golden.tag_wp_ids = sorted({keeper if i in gone else i for i in golden.tag_wp_ids})
             golden.base_tag_ids = sorted({keeper if i in gone else i for i in golden.base_tag_ids})
             _save(golden, 'tag_wp_ids', 'base_tag_ids')
+    # Review decisions and the New tags inbox's merges, so what you decided follows the tag that was kept.
+    for review in Review.objects.filter(post__site=batch.site):
+        lists = {name: getattr(review, name) for name in REVIEW_LISTS}
+        if gone & ({e.get('id') for entries in lists.values() for e in entries} | set(review.base_tag_ids)):
+            local.append({'rereview': review.pk, **lists, 'base_tag_ids': review.base_tag_ids})
+            for name, entries in lists.items():
+                setattr(review, name, _retag(entries, gone, keeper, final, dedupe=name != 'offered'))
+            review.base_tag_ids = sorted({keeper if i in gone else i for i in review.base_tag_ids})
+            _save(review, *REVIEW_LISTS, 'base_tag_ids')
+    for decision in NewTag.objects.filter(site=batch.site, merge_wp_id__in=deleted_ids):
+        local.append({'renewtag': decision.pk, 'merge_wp_id': decision.merge_wp_id, 'merge_name': decision.merge_name})
+        decision.merge_wp_id, decision.merge_name = keeper, final
+        _save(decision, 'merge_wp_id', 'merge_name')
     if local:
         batch.local_changes = [*batch.local_changes, *local]
         _save(batch, 'local_changes')
+
+
+REVIEW_LISTS = ('add', 'reject', 'remove', 'offered')
+
+
+def _retag(entries, gone, keeper, final, *, dedupe=True):
+    """Review entries ({"id", "name", ...}) with deleted tags replaced by the one kept."""
+    out, seen = [], set()
+    for e in entries:
+        if e.get('id') in gone:
+            e = {**e, 'id': keeper, 'name': final}
+        if dedupe and e.get('id') is not None:
+            if e['id'] in seen:
+                continue
+            seen.add(e['id'])
+        out.append(e)
+    return out
 
 
 def _after_undo(undo):
@@ -363,6 +394,14 @@ def _after_undo(undo):
             GoldenPost.objects.filter(pk=item['regold']).update(
                 tag_wp_ids=sorted(new_ids.get(i, i) for i in item['tag_wp_ids']),
                 base_tag_ids=sorted(new_ids.get(i, i) for i in item['base_tag_ids']))
+        elif 'rereview' in item:
+            Review.objects.filter(pk=item['rereview']).update(
+                base_tag_ids=sorted(new_ids.get(i, i) for i in item['base_tag_ids']),
+                **{name: [{**e, 'id': new_ids.get(e.get('id'), e.get('id'))} for e in item[name]]
+                   for name in REVIEW_LISTS})
+        elif 'renewtag' in item:
+            NewTag.objects.filter(pk=item['renewtag']).update(
+                merge_wp_id=new_ids.get(item['merge_wp_id'], item['merge_wp_id']), merge_name=item['merge_name'])
     if original.merge_id:
         original.merge.status = TagMerge.UNDONE
         _save(original.merge, 'status')

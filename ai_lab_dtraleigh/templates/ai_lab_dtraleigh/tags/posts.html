@@ -187,6 +187,8 @@
                             {% for t in post.suggested %}{% include 'ai_lab_dtraleigh/tags/_chip.html' %}{% empty %}<span class="small text-body-secondary">nothing to add</span>{% endfor %}
                             {% if post.suggestion.status == 'error' %}<span class="badge text-bg-danger" title="{{ post.suggestion.error }}">error</span>{% endif %}
                             {% if post.stale %}<span class="badge text-bg-secondary" title="{{ post.stale|join:', ' }}">stale</span>{% endif %}
+                            {% if post.decision and post.decision.status != 'open' %}<a class="badge text-decoration-none {% if post.decision.status == 'approved' %}text-bg-success{% elif post.decision.status == 'applied' %}text-bg-info{% else %}text-bg-secondary{% endif %}"
+                               href="{% url 'ai_lab_dtraleigh:review' %}?post={{ post.pk }}&amp;review=all" title="Reviewed by {{ post.decision.decided_by_username|default:'?' }}. The chips here show the suggestion as made; open it on Review to see your choices.">{{ post.decision.get_status_display|lower }}</a>{% endif %}
                         {% else %}
                             <span class="small text-body-secondary">&mdash;</span>
                         {% endif %}

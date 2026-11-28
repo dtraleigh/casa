@@ -1,0 +1,434 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Review{% endblock %}
+
+{% block extra_css %}
+{% include 'ai_lab_dtraleigh/tags/_chip_css.html' %}
+{% include 'ai_lab_dtraleigh/tags/_review_css.html' %}
+{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<div class="d-flex flex-wrap align-items-end gap-3 mb-2">
+    <div>
+        <h1 class="h3 mb-0">Review</h1>
+        <div class="small text-body-secondary">
+            {{ counts.todo }} to review &middot; {{ counts.approved }} approved &middot; {{ counts.skipped }} skipped
+            &middot; {{ counts.none }} without a suggestion. Approving queues a post for Phase 5; nothing is written to
+            WordPress from here.
+        </div>
+    </div>
+</div>
+
+<form method="get" class="row g-2 align-items-end mb-2">
+    <div class="col-6 col-md-2">
+        <label class="form-label small mb-0" for="f-review">Show</label>
+        <select class="form-select form-select-sm" id="f-review" name="review">
+            {% for value, label, n in review_filters %}
+                <option value="{{ value }}" {% if value == show %}selected{% endif %}>{{ label }}{% if n is not None %} ({{ n }}){% endif %}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-6 col-md-2">
+        <label class="form-label small mb-0" for="f-sort">Order</label>
+        <select class="form-select form-select-sm" id="f-sort" name="sort">
+            {% for value, label in sorts %}<option value="{{ value }}" {% if value == sort %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+    </div>
+    <div class="col-12 col-md-2">
+        <label class="form-label small mb-0" for="f-q">Title contains</label>
+        <input class="form-control form-control-sm" type="search" id="f-q" name="q" value="{{ filters.q }}">
+    </div>
+    <div class="col-6 col-md-2">
+        <label class="form-label small mb-0" for="f-tag">Has tag</label>
+        <input class="form-control form-control-sm" id="f-tag" name="tag" list="dtr-tag-names"
+               value="{% if tag %}{{ tag.name }}{% else %}{{ filters.tag }}{% endif %}" autocomplete="off">
+    </div>
+    <div class="col-6 col-md-2">
+        <label class="form-label small mb-0" for="f-category">Category</label>
+        <select class="form-select form-select-sm" id="f-category" name="category">
+            <option value="">All categories</option>
+            {% for c in categories %}<option value="{{ c.wp_id }}" {% if c.wp_id == filters.category %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+        </select>
+    </div>
+    <div class="col-6 col-md-1">
+        <label class="form-label small mb-0" for="f-year">Year</label>
+        <select class="form-select form-select-sm" id="f-year" name="year">
+            <option value="">All</option>
+            {% for y in years %}<option value="{{ y }}" {% if y == filters.year %}selected{% endif %}>{{ y }}</option>{% endfor %}
+        </select>
+    </div>
+    <div class="col-auto">
+        <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" id="f-untagged" name="untagged" value="1" {% if filters.untagged %}checked{% endif %}>
+            <label class="form-check-label small" for="f-untagged">Untagged only</label>
+        </div>
+    </div>
+    {% for name, value in extra.items %}{% if value %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endif %}{% endfor %}
+    <div class="col-auto">
+        <button type="submit" class="btn btn-sm btn-primary">Show</button>
+        {% if filtered or show != 'todo' or sort != 'untagged' %}<a class="btn btn-sm btn-link" href="{% url 'ai_lab_dtraleigh:review' %}">Reset</a>{% endif %}
+    </div>
+</form>
+
+{% if extra.same or extra.newtag or extra.post %}
+    <div class="alert alert-info py-2 small mb-2">
+        {% if extra.same %}Only posts whose tags are exactly this group's (from <a href="{% url 'ai_lab_dtraleigh:group' %}?same={{ extra.same }}">Groups</a>).{% endif %}
+        {% if extra.newtag %}Only posts the new tag "{{ extra.newtag }}" was proposed for (from <a href="{% url 'ai_lab_dtraleigh:newtags' %}">New tags</a>).{% endif %}
+        {% if extra.post %}Only one post.{% endif %}
+        <a href="{% url 'ai_lab_dtraleigh:review' %}">Show every post to review</a>
+    </div>
+{% endif %}
+{% if filters.tag and not tag %}<div class="alert alert-warning py-2">{{ site.name }} has no tag named "{{ filters.tag }}".</div>{% endif %}
+
+<details class="small mb-2 dtr-keys" open>
+    <summary class="text-body-secondary">How to review</summary>
+    <div class="d-flex flex-wrap gap-3 mt-1">
+        <span><kbd>j</kbd> / <kbd>k</kbd> next / previous post</span>
+        <span><kbd>1</kbd>&ndash;<kbd>9</kbd> select or deselect a suggested tag</span>
+        <span><kbd>a</kbd> approve, then go to the next</span>
+        <span><kbd>s</kbd> skip</span>
+        <span><kbd>r</kbd> regenerate</span>
+        <span><kbd>/</kbd> add a tag (<kbd>Enter</kbd> adds it, <kbd>Esc</kbd> leaves the box)</span>
+    </div>
+    <div class="text-body-secondary mt-1">
+        Click a suggested tag to select or deselect it; filled ones are added when you approve. Click a current tag to
+        mark it for removal. A name that isn't a tag yet becomes a new tag, which waits for a decision in
+        <a href="{% url 'ai_lab_dtraleigh:newtags' %}">New tags</a>. Starting selected: {{ preselect|join:", "|lower }}.
+        Hover a tag for where it came from and why.
+    </div>
+</details>
+
+{% if rows %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <span class="small text-body-secondary">Ticked posts:</span>
+    <button type="button" class="btn btn-sm btn-outline-success" data-bulk="approve"><i class="bi bi-check-lg me-1" aria-hidden="true"></i>Approve as shown</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-bulk="skip"><i class="bi bi-skip-forward me-1" aria-hidden="true"></i>Skip</button>
+    <button type="button" class="btn btn-sm btn-outline-primary" data-bulk="regenerate"
+            title="Calls the local model, one post at a time (about 5-15 seconds each)"><i class="bi bi-stars me-1" aria-hidden="true"></i>Regenerate</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-bulk="reapply"
+            title="Recalculate with the current rules, without the model"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Re-apply rules</button>
+    <span class="small text-body-secondary ms-2" id="dtr-review-status" role="status" aria-live="polite"></span>
+</div>
+{% endif %}
+
+<div class="small text-body-secondary mb-2">
+    {% if page.paginator.count %}
+        Showing {{ page.start_index }}&ndash;{{ page.end_index }} of {{ page.paginator.count }} posts.
+    {% elif show == 'todo' and not filtered %}
+        Nothing left to review. {% if counts.none %}{{ counts.none }} post(s) have no suggestion yet: generate them on
+        <a href="{% url 'ai_lab_dtraleigh:posts' %}">Posts</a> or with <code>dtr_suggest</code>.{% endif %}
+    {% else %}
+        No posts match.
+    {% endif %}
+</div>
+
+{% if rows %}
+<div class="table-responsive">
+    <table class="table table-sm review-table">
+        <thead>
+            <tr>
+                <th scope="col"><input class="form-check-input" type="checkbox" id="dtr-all" aria-label="Tick every post on this page"></th>
+                <th scope="col">Date</th>
+                <th scope="col">Title</th>
+                <th scope="col">Categories</th>
+                <th scope="col">Current tags</th>
+                <th scope="col">Suggested</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
+            </tr>
+        </thead>
+        <tbody id="dtr-rows">
+            {% for row in rows %}{% include 'ai_lab_dtraleigh/tags/_review_row.html' %}{% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}
+
+{% if page.paginator.num_pages > 1 %}
+<nav aria-label="Pages">
+    <ul class="pagination pagination-sm flex-wrap">
+        {% if page.has_previous %}
+            <li class="page-item"><a class="page-link" href="{% querystring page=1 %}">First</a></li>
+            <li class="page-item"><a class="page-link" href="{% querystring page=page.previous_page_number %}">Previous</a></li>
+        {% endif %}
+        <li class="page-item disabled"><span class="page-link">Page {{ page.number }} of {{ page.paginator.num_pages }}</span></li>
+        {% if page.has_next %}
+            <li class="page-item"><a class="page-link" id="dtr-next-page" href="{% querystring page=page.next_page_number %}">Next</a></li>
+            <li class="page-item"><a class="page-link" href="{% querystring page=page.paginator.num_pages %}">Last</a></li>
+        {% endif %}
+    </ul>
+</nav>
+{% endif %}
+
+<form method="post" action="{% url 'ai_lab_dtraleigh:review_reapply' %}" id="dtr-reapply-form" class="d-none">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+</form>
+<datalist id="dtr-tag-names">{% for name in tag_index %}<option value="{{ name }}">{% endfor %}</datalist>
+{{ tag_index|json_script:"dtr-tag-index" }}
+
+{% if rows %}
+<script>
+(function () {
+    const csrf = document.querySelector('#dtr-reapply-form [name=csrfmiddlewaretoken]').value;
+    const urls = {
+        decide: "{% url 'ai_lab_dtraleigh:review_decide' 0 %}",
+        row: "{% url 'ai_lab_dtraleigh:review_row' 0 %}",
+        suggest: "{% url 'ai_lab_dtraleigh:post_suggest' 0 %}",
+    };
+    const tbody = document.getElementById('dtr-rows');
+    const status = document.getElementById('dtr-review-status');
+    const known = new Map(JSON.parse(document.getElementById('dtr-tag-index').textContent)
+                          .map(name => [name.toLowerCase(), name]));
+    const done = {approve: 'Approved', skip: 'Skipped', reopen: 'Reopened'};
+    let current = null;
+
+    const rows = () => Array.from(tbody.querySelectorAll('tr.dtr-row'));
+    const forPost = (url, id) => url.replace('/0/', '/' + id + '/');
+    const clean = text => text.trim().replace(/\s+/g, ' ');
+    function say(text) { status.textContent = text; }
+
+    // -- the current row, and the numbers 1-9 on its chips --------------------------------------
+    function numberChips(tr) {
+        tr.querySelectorAll('.dtr-sugg').forEach(chip => { delete chip.dataset.n; });
+        Array.from(tr.querySelectorAll('.dtr-sugg:not([disabled])')).slice(0, 9)
+            .forEach((chip, i) => { chip.dataset.n = String(i + 1); });
+    }
+    function setCurrent(tr, scroll) {
+        if (current) { current.classList.remove('dtr-current'); }
+        current = tr || null;
+        if (!current) { return; }
+        current.classList.add('dtr-current');
+        numberChips(current);
+        if (scroll) { current.scrollIntoView({block: 'nearest'}); }
+    }
+    function move(step) {
+        const all = rows();
+        if (!all.length) { return; }
+        const at = current ? all.indexOf(current) : -1;
+        const next = at + step;
+        if (next >= all.length) {
+            const link = document.getElementById('dtr-next-page');
+            say(link ? 'That was the last post on this page. The next page is below.' : 'That was the last post.');
+            return;
+        }
+        setCurrent(all[Math.max(0, next)], true);
+    }
+
+    // -- reading and changing a row -----------------------------------------------------------
+    function dirty(tr) { tr.classList.add('dtr-dirty'); }
+    function toggle(chip) {
+        const on = !chip.classList.contains('dtr-chip-on');
+        chip.classList.toggle('dtr-chip-on', on);
+        chip.setAttribute('aria-pressed', String(on));
+        dirty(chip.closest('tr'));
+    }
+    function toggleRemoval(chip) {
+        const removed = !chip.classList.contains('dtr-removed');
+        chip.classList.toggle('dtr-removed', removed);
+        chip.setAttribute('aria-pressed', String(removed));
+        chip.title = removed ? 'Marked for removal. Click to keep it.' : 'Click to mark it for removal.';
+        dirty(chip.closest('tr'));
+    }
+    function state(tr) {
+        const out = {on: [], off: [], names: [], remove: []};
+        tr.querySelectorAll('.dtr-sugg:not([disabled])').forEach(chip => {
+            (chip.classList.contains('dtr-chip-on') ? out.on : out.off).push(chip.dataset.key);
+        });
+        tr.querySelectorAll('.dtr-typed').forEach(chip => out.names.push(chip.dataset.name));
+        tr.querySelectorAll('.dtr-have.dtr-removed').forEach(chip => out.remove.push(Number(chip.dataset.id)));
+        return out;
+    }
+    function addTyped(tr, input) {
+        const typed = clean(input.value);
+        input.value = '';
+        if (!typed) { return; }
+        const lower = typed.toLowerCase();
+        const have = Array.from(tr.querySelectorAll('.dtr-have')).find(c => c.dataset.name.toLowerCase() === lower);
+        if (have) { say('The post already has ' + have.dataset.name + '.'); return; }
+        const suggested = Array.from(tr.querySelectorAll('.dtr-sugg:not([disabled])'))
+            .find(c => c.dataset.name.toLowerCase() === lower);
+        if (suggested) {
+            if (!suggested.classList.contains('dtr-chip-on')) { toggle(suggested); }
+            say(suggested.dataset.name + ' was already suggested, so it is now selected.');
+            return;
+        }
+        if (Array.from(tr.querySelectorAll('.dtr-typed')).some(c => c.dataset.name.toLowerCase() === lower)) { return; }
+        const name = known.get(lower) || typed;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'badge rounded-pill dtr-chip dtr-chip-on dtr-typed dtr-src-you' + (known.has(lower) ? '' : ' dtr-chip-new');
+        chip.dataset.name = name;
+        chip.title = (known.has(lower) ? 'You added this.' : 'A new tag: it waits for a decision in New tags.')
+            + ' Click to take it off again.';
+        chip.textContent = name;
+        const source = document.createElement('span');
+        source.className = 'dtr-chip-source';
+        source.textContent = known.has(lower) ? 'you' : 'you · new';
+        chip.appendChild(source);
+        tr.querySelector('.dtr-chips').appendChild(chip);
+        dirty(tr);
+    }
+    function replaceRow(tr, html) {
+        const template = document.createElement('template');
+        template.innerHTML = html.trim();
+        const fresh = template.content.firstElementChild;
+        const ticked = tr.querySelector('.dtr-pick').checked;
+        const wasCurrent = tr === current;
+        tr.replaceWith(fresh);
+        fresh.querySelector('.dtr-pick').checked = ticked;
+        if (wasCurrent) { current = null; setCurrent(fresh, false); }
+        return fresh;
+    }
+
+    // -- talking to the server ----------------------------------------------------------------
+    async function json(url, options) {
+        const response = await fetch(url, Object.assign({credentials: 'same-origin'}, options));
+        if (!response.ok) {
+            let detail = 'the server answered ' + response.status;
+            try { detail = (await response.json()).error || detail; } catch (err) { /* not JSON */ }
+            throw new Error(detail);
+        }
+        return response.json();
+    }
+    async function decide(tr, action) {
+        if (tr.classList.contains('dtr-busy')) { return null; }
+        tr.classList.add('dtr-busy');
+        try {
+            const data = await json(forPost(urls.decide, tr.dataset.post), {
+                method: 'POST', body: JSON.stringify(Object.assign({action: action}, state(tr))),
+                headers: {'X-CSRFToken': csrf, 'Content-Type': 'application/json', 'Accept': 'application/json'},
+            });
+            return replaceRow(tr, data.html);
+        } catch (err) {
+            tr.classList.remove('dtr-busy');
+            say('Not saved: ' + err.message);
+            throw err;
+        }
+    }
+    async function regenerate(tr) {
+        if (tr.classList.contains('dtr-busy')) { return null; }
+        tr.classList.add('dtr-busy');
+        try {
+            const made = await json(forPost(urls.suggest, tr.dataset.post), {
+                method: 'POST', headers: {'X-CSRFToken': csrf, 'Accept': 'application/json'},
+            });
+            const data = await json(forPost(urls.row, tr.dataset.post), {headers: {'Accept': 'application/json'}});
+            replaceRow(tr, data.html);
+            return made;
+        } catch (err) {
+            tr.classList.remove('dtr-busy');
+            throw err;
+        }
+    }
+    async function act(tr, action, thenNext) {
+        if (!tr) { return; }
+        if (action === 'regenerate') {
+            say('Asking the model (5-15 seconds)...');
+            try {
+                const made = await regenerate(tr);
+                if (made) { say(made.error ? 'The model failed: ' + made.error : 'Regenerated in ' + made.seconds + 's.'); }
+            } catch (err) { say('Not regenerated: ' + err.message); }
+            return;
+        }
+        try {
+            const fresh = await decide(tr, action);
+            if (fresh) {
+                say(done[action] + ': ' + fresh.querySelector('.col-title a').textContent + '.');
+                if (thenNext && fresh === current) { move(1); }
+            }
+        } catch (err) { /* already reported */ }
+    }
+
+    // -- mouse ----------------------------------------------------------------------------------
+    tbody.addEventListener('click', function (event) {
+        const tr = event.target.closest('tr.dtr-row');
+        if (!tr) { return; }
+        if (tr !== current) { setCurrent(tr, false); }
+        const target = event.target;
+        if (target.closest('a, .dtr-pick, .dtr-add')) { return; }
+        const typed = target.closest('.dtr-typed');
+        if (typed) { typed.remove(); dirty(tr); return; }
+        const chip = target.closest('.dtr-sugg');
+        if (chip) { if (!chip.disabled) { toggle(chip); } return; }
+        const have = target.closest('.dtr-have');
+        if (have) { toggleRemoval(have); return; }
+        const button = target.closest('[data-act]');
+        if (button) { act(tr, button.dataset.act, button.dataset.act === 'approve' || button.dataset.act === 'skip'); }
+    });
+    tbody.addEventListener('focusin', function (event) {
+        const tr = event.target.closest('tr.dtr-row');
+        if (tr && tr !== current) { setCurrent(tr, false); }
+    });
+    tbody.addEventListener('keydown', function (event) {
+        if (!event.target.classList.contains('dtr-add')) { return; }
+        if (event.key === 'Enter') { event.preventDefault(); addTyped(event.target.closest('tr'), event.target); }
+        else if (event.key === 'Escape') { event.preventDefault(); event.target.blur(); }
+    });
+
+    // -- keyboard -------------------------------------------------------------------------------
+    document.addEventListener('keydown', function (event) {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) { return; }
+        const target = event.target;
+        if (target.matches('textarea, select, [contenteditable], input:not([type=checkbox])')) { return; }
+        const key = event.key;
+        if (!'jkasr/123456789'.includes(key) || key.length !== 1) { return; }
+        event.preventDefault();
+        if (!current) { setCurrent(rows()[0], true); if (key === 'j' || key === 'k') { return; } }
+        if (!current) { return; }
+        if (key === 'j') { move(1); }
+        else if (key === 'k') { move(-1); }
+        else if (key === 'a') { act(current, 'approve', true); }
+        else if (key === 's') { act(current, 'skip', true); }
+        else if (key === 'r') { act(current, 'regenerate', false); }
+        else if (key === '/') { current.querySelector('.dtr-add').focus(); }
+        else {
+            const chip = current.querySelector('.dtr-sugg[data-n="' + key + '"]');
+            if (chip) { toggle(chip); }
+        }
+    });
+
+    // -- ticked posts ---------------------------------------------------------------------------
+    document.getElementById('dtr-all').addEventListener('change', function () {
+        document.querySelectorAll('.dtr-pick').forEach(box => { box.checked = this.checked; });
+    });
+    document.querySelectorAll('[data-bulk]').forEach(button => button.addEventListener('click', async function () {
+        const action = this.dataset.bulk;
+        const ticked = rows().filter(tr => tr.querySelector('.dtr-pick').checked);
+        if (!ticked.length) { say('Tick at least one post first.'); return; }
+        if (action === 'reapply') {
+            const form = document.getElementById('dtr-reapply-form');
+            ticked.forEach(tr => {
+                const input = document.createElement('input');
+                input.type = 'hidden'; input.name = 'post'; input.value = tr.dataset.post;
+                form.appendChild(input);
+            });
+            form.submit();
+            return;
+        }
+        document.querySelectorAll('[data-bulk]').forEach(b => { b.disabled = true; });
+        let failed = 0;
+        for (const [n, tr] of ticked.entries()) {
+            say((action === 'regenerate' ? 'Regenerating ' : 'Saving ') + (n + 1) + ' of ' + ticked.length + '...');
+            try {
+                if (action === 'regenerate') {
+                    const made = await regenerate(tr);
+                    if (made && made.error) { failed += 1; }
+                } else {
+                    await decide(tr, action);
+                }
+            } catch (err) { failed += 1; }
+        }
+        document.querySelectorAll('[data-bulk]').forEach(b => { b.disabled = false; });
+        say('Done: ' + ticked.length + ' post(s)' + (failed ? ', ' + failed + ' failed' : '') + '.');
+    }));
+
+    window.addEventListener('beforeunload', function (event) {
+        if (document.querySelector('tr.dtr-dirty')) { event.preventDefault(); event.returnValue = ''; }
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

@@ -506,3 +506,77 @@ class GoldenPost(models.Model):
 
     def __str__(self):
         return f'Answer key: {self.post}'
+
+
+# -- Phase 4: review ------------------------------------------------------------------
+
+class Review(models.Model):
+    """What you decided for one post's tags. Writing it to WordPress is Phase 5.
+
+    Kept apart from the Suggestion, because regenerating or re-applying the rules replaces a suggestion's
+    tag rows. Each entry is {"id": WordPress tag ID, "name": ...}, with "id" null for a tag that doesn't
+    exist yet; the New tags inbox decides those. tagging/review.py explains how they combine.
+    """
+    OPEN, APPROVED, SKIPPED, APPLIED = 'open', 'approved', 'skipped', 'applied'
+    STATUS_CHOICES = [(OPEN, 'To review'), (APPROVED, 'Approved'), (SKIPPED, 'Skipped'), (APPLIED, 'Applied')]
+    FINISHED = (APPROVED, SKIPPED, APPLIED)
+
+    post = models.OneToOneField(WPPost, on_delete=models.CASCADE, related_name='review')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=OPEN)
+    add = models.JSONField(default=list, blank=True, help_text='Tags to add.')
+    reject = models.JSONField(default=list, blank=True, help_text='Suggestions you turned down.')
+    remove = models.JSONField(default=list, blank=True, help_text='Tags the post has that should come off.')
+    base_tag_ids = models.JSONField(default=list, blank=True, help_text="The post's tags when you decided.")
+    suggestion = models.ForeignKey(Suggestion, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+                                   help_text='The suggestion you reviewed.')
+    offered = models.JSONField(default=list, blank=True,
+                               help_text='What was suggested when you approved or skipped, for the Stats page.')
+    decided_by_user_id = models.IntegerField(null=True, blank=True)
+    decided_by_username = models.CharField(max_length=150, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    applied_at = models.DateTimeField(null=True, blank=True, help_text='Set by Phase 5.')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-decided_at', '-id']
+        indexes = [models.Index(fields=['status'], name='dtr_review_status')]
+
+    def __str__(self):
+        return f'{self.get_status_display()}: {self.post}'
+
+    @property
+    def is_finished(self):
+        return self.status in self.FINISHED
+
+
+class NewTag(models.Model):
+    """A tag name that doesn't exist yet, proposed by the model or typed in review: the New tags inbox.
+
+    One decision covers every post the name was proposed for. `key` is the name normalized the way
+    duplicates are found, so "Food Hall" and "food halls" share a decision. A row exists only once
+    you decide; undoing the decision deletes it.
+    """
+    APPROVED, MERGED, REJECTED = 'approved', 'merged', 'rejected'
+    STATUS_CHOICES = [(APPROVED, 'Approved'), (MERGED, 'Merged into a tag'), (REJECTED, 'Rejected')]
+
+    site = models.ForeignKey(Site, on_delete=models.CASCADE, related_name='new_tags')
+    key = models.CharField(max_length=200)
+    name = models.CharField(max_length=200, help_text='The name as proposed.')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES)
+    final_name = models.CharField(max_length=200, blank=True,
+                                  help_text='Approved: the name to create it with. A rename if it differs.')
+    merge_wp_id = models.PositiveBigIntegerField('merged into tag', null=True, blank=True)
+    merge_name = models.CharField(max_length=200, blank=True)
+    decided_by_user_id = models.IntegerField(null=True, blank=True)
+    decided_by_username = models.CharField(max_length=150, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [models.UniqueConstraint(fields=['site', 'key'], name='dtr_newtag_site_key')]
+
+    def __str__(self):
+        return f'{self.name}: {self.get_status_display()}'

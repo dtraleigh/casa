@@ -1,0 +1,60 @@
+{# One post on the Review page: `row` is a tagging.review.Row. The page's script reads the chips from here and #}
+{# swaps in a fresh copy of this row after each decision. #}
+{% with post=row.post %}
+<tr class="dtr-row{% if row.is_finished %} dtr-finished{% endif %}" id="row-{{ post.pk }}" data-post="{{ post.pk }}" data-status="{{ row.status }}">
+    <td><input class="form-check-input dtr-pick" type="checkbox" value="{{ post.pk }}" aria-label="Tick post {{ post.wp_id }}"></td>
+    <td class="col-date small">{% if post.date_gmt %}{{ post.date_gmt|date:"Y-m-d" }}{% else %}&mdash;{% endif %}</td>
+    <td class="col-title">
+        <a href="{% url 'ai_lab_dtraleigh:post' post.pk %}">{{ post.title|default:"(no title)" }}</a>
+        {% if post.status != 'publish' %}<span class="badge text-bg-warning">{{ post.get_status_display }}</span>{% endif %}
+        {% if post.golden %}<span class="badge text-bg-warning" title="In the answer key">answer key</span>{% endif %}
+        <a href="{{ post.link }}" target="_blank" rel="noopener" class="ms-1 text-body-secondary" title="View on the site"
+           aria-label="View post {{ post.wp_id }} on the site"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>
+    </td>
+    <td class="small">{% for c in post.categories.all %}{{ c.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+    <td class="col-tags">
+        {% for e in row.existing %}<button type="button" class="badge rounded-pill dtr-chip dtr-have{% if e.removed %} dtr-removed{% endif %}"
+                data-id="{{ e.tag.wp_id }}" data-name="{{ e.tag.name }}" aria-pressed="{{ e.removed|yesno:'true,false' }}"
+                title="{% if e.flag %}The model questions this tag: {{ e.flag.reason }} {% endif %}{% if e.removed %}Marked for removal. Click to keep it.{% else %}Click to mark it for removal.{% endif %}">{{ e.tag.name }}{% if e.flag %} <i class="bi bi-exclamation-triangle-fill text-warning" aria-label="questioned"></i>{% endif %}<span class="dtr-x" aria-hidden="true">&times;</span></button>{% empty %}<span class="small text-body-secondary">none</span>{% endfor %}
+    </td>
+    <td class="col-suggested">
+        <div class="dtr-chips">{% for c in row.chips %}<button type="button"
+                class="badge rounded-pill dtr-chip dtr-sugg dtr-src-{{ c.source }}{% if c.on %} dtr-chip-on{% endif %}{% if c.is_new %} dtr-chip-new{% endif %}"
+                data-key="{{ c.key }}" data-name="{{ c.name }}" aria-pressed="{{ c.on|yesno:'true,false' }}" title="{{ c.title }}"{% if c.disabled %} disabled{% endif %}>{{ c.name }}<span class="dtr-chip-source">{{ c.source }}{% if c.is_new %} &middot; new{% endif %}</span></button>{% empty %}{% if not row.suggestion %}<span class="small text-body-secondary">No suggestion yet. Press <kbd>r</kbd> to make one.</span>{% else %}<span class="small text-body-secondary">nothing to add</span>{% endif %}{% endfor %}</div>
+        <input class="form-control form-control-sm dtr-add mt-1" list="dtr-tag-names" placeholder="Add a tag" autocomplete="off"
+               aria-label="Add a tag to post {{ post.wp_id }}">
+    </td>
+    <td class="small col-status">
+        {% if row.status == 'approved' %}<span class="badge text-bg-success">Approved</span>
+        {% elif row.status == 'skipped' %}<span class="badge text-bg-secondary" title="No changes wanted. Nothing will be written for this post.">Skipped</span>
+        {% elif row.status == 'applied' %}<span class="badge text-bg-info">Applied {{ row.review.applied_at|date:"Y-m-d" }}</span>
+        {% elif row.status == 'none' %}<span class="text-body-secondary">Not started</span>
+        {% elif row.status == 'error' %}<span class="badge text-bg-danger" title="{{ row.suggestion.error }}">Error</span>
+        {% else %}<span class="badge text-bg-light border">To review</span>{% endif %}
+        {% if row.status == 'approved' or row.status == 'applied' %}
+            <div class="text-body-secondary">{% if row.adds or row.removes %}+{{ row.adds|length }} &minus;{{ row.removes|length }}{% else %}no changes{% endif %}</div>
+        {% endif %}
+        {% if row.status == 'open' and row.yours %}
+            <div class="text-body-secondary" title="Decided for its group or here, but not approved yet">{{ row.yours }} decided</div>
+        {% endif %}
+        {% if row.new_since %}
+            <div><span class="badge text-bg-warning" title="Suggested after you approved, so not added: {% for c in row.new_since %}{{ c.name }}{% if not forloop.last %}, {% endif %}{% endfor %}. Reopen the post to look at them.">{{ row.new_since|length }} new since you approved</span></div>
+        {% endif %}
+        {% if row.pending_new %}
+            <div><span class="badge text-bg-info" title="Selected new tags that wait for a decision in New tags: {% for c in row.pending_new %}{{ c.name }}{% if not forloop.last %}, {% endif %}{% endfor %}">{{ row.pending_new|length }} new tag{{ row.pending_new|pluralize }} to decide</span></div>
+        {% endif %}
+        {% if row.stale %}
+            <div><span class="badge text-bg-secondary" title="Stale: {{ row.stale|join:', ' }}. {% if row.needs_regenerating %}Press r to regenerate.{% else %}Re-apply rules brings it up to date.{% endif %} Your decisions are kept either way.">stale</span></div>
+        {% endif %}
+    </td>
+    <td class="text-nowrap">
+        <div class="btn-group btn-group-sm" role="group" aria-label="Actions for post {{ post.wp_id }}">
+            <button type="button" class="btn btn-outline-success" data-act="approve" title="Approve as shown (a)" aria-label="Approve"><i class="bi bi-check-lg" aria-hidden="true"></i></button>
+            <button type="button" class="btn btn-outline-secondary" data-act="skip" title="Skip: no changes wanted (s)" aria-label="Skip"><i class="bi bi-skip-forward" aria-hidden="true"></i></button>
+            <button type="button" class="btn btn-outline-primary" data-act="regenerate" title="Regenerate with the model (r), 5-15 seconds. Your decisions are kept." aria-label="Regenerate"><i class="bi bi-stars" aria-hidden="true"></i></button>
+            {% if row.is_finished %}<button type="button" class="btn btn-outline-secondary" data-act="reopen" title="Reopen: back to To review, keeping your choices" aria-label="Reopen"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i></button>{% endif %}
+            <a class="btn btn-outline-secondary" href="{{ post.edit_url }}" target="_blank" rel="noopener" title="Open in WordPress" aria-label="Open post {{ post.wp_id }} in WordPress"><i class="bi bi-pencil-square" aria-hidden="true"></i></a>
+        </div>
+    </td>
+</tr>
+{% endwith %}

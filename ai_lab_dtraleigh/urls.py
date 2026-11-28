@@ -5,6 +5,10 @@ from ai_lab_dtraleigh.views_cleanup import (
     apply_view, batch_run_view, batch_undo_view, batch_view, changes_view, cleanup_view,
 )
 from ai_lab_dtraleigh.views_guide import guide_view, reapply_view
+from ai_lab_dtraleigh.views_review import (
+    group_view, groups_view, newtags_view, review_decide_view, review_reapply_view, review_row_view, review_view,
+    stats_view,
+)
 from ai_lab_dtraleigh.views_suggest import (
     districts_guess_view, districts_view, post_suggest_view, post_view, rules_view,
 )
@@ -29,4 +33,12 @@ urlpatterns = [
     path('tags/changes/<int:batch_id>/', batch_view, name='batch'),
     path('tags/changes/<int:batch_id>/run/', batch_run_view, name='batch_run'),
     path('tags/changes/<int:batch_id>/undo/', batch_undo_view, name='batch_undo'),
+    path('tags/new-tags/', newtags_view, name='newtags'),
+    path('tags/groups/', groups_view, name='groups'),
+    path('tags/groups/group/', group_view, name='group'),
+    path('tags/review/', review_view, name='review'),
+    path('tags/review/reapply/', review_reapply_view, name='review_reapply'),
+    path('tags/review/<int:post_id>/', review_decide_view, name='review_decide'),
+    path('tags/review/<int:post_id>/row/', review_row_view, name='review_row'),
+    path('tags/stats/', stats_view, name='stats'),
 ]

@@ -1,6 +1,6 @@
 # DTRaleigh AI Tools — Planning Doc
 
-**Status:** Revision 10 (2026-11-27).
+**Status:** Revision 11 (2026-11-27).
 - **Phase 0 is done** on dev and live: the plugin, the `casa-tagger` account and the application passwords are set up.
 - **Phase 1 is done**, deployed to emo-server on 2026-11-24:
   - `dtr_wp_check` passes on dev and live;
@@ -30,7 +30,11 @@
     - changes that alter the prompt (Guidance rules, district descriptions, adding a district) ask before saving;
     - every change says afterwards what it made stale;
     - Apply flags merges that rename a district's tag.
-- **Phase 4 waits for your go.**
+- **Phase 4 is built (2026-11-27), not deployed yet.** It writes nothing to WordPress. See "As built" under Phase 4.
+  - **Three new tabs** under "Review tags": 7 New tags (the inbox), 8 Groups and 9 Review (the keyboard table), plus Stats.
+  - **Decisions are saved per post** (`Review`) and per new name (`NewTag`), apart from the suggestions, so regenerating and re-applying keep them.
+  - **One new migration**, `0005_review_and_new_tags`. The 184 tests pass locally (173 app, 11 core).
+- **Phase 5 waits for your go.**
 - Revision 2 added your first answers: duplicates are merged before enrichment, districts follow the Downtown Raleigh Alliance (DRA), WordPress gets a custom role plugin, modified dates may change, suggestions may run overnight, and dtraleigh.com is the only site.
 - Revision 3: district tags are named "… District", a post can have several districts, redirects are dropped, and the role of categories is under discussion.
 - Revision 4: all questions are answered.
@@ -43,6 +47,7 @@
   - Drafts get a casa page first.
 - Revision 5: the role plugin is written (`ai_lab_dtraleigh/wordpress/mu-plugin/casa-tagger.php`). Beyond the role, it allows the account to sign in only with an application password, limits its REST API use to tag and category changes, and protects post content during tag-only updates (see 0.2).
 - Revision 10 (2026-11-27): Phase 3 is signed off, the live cleanup is done, and "golden set" is renamed "answer key".
+- Revision 11 (2026-11-27): Phase 4 is built: the New tags inbox, group review, the keyboard Review table and the Stats page.
 
 **Where:** casa, in a new Django app `ai_lab_dtraleigh` mounted at `/dtraleigh/`
 **First tool:** Tag Enrichment for dtraleigh.com (WordPress)
@@ -53,7 +58,7 @@
 | 1 | DTRaleigh AI Tools section, WordPress connection, read-only sync and posts table | No | Done (deployed 2026-11-24) |
 | 2 | Tag cleanup: merge duplicates, fix names, carry out the categories decision. Also builds the safe write path (dry-run, change log, undo). | Yes | Done: signed off 2026-11-24, and the live cleanup ran on 2026-11-27 |
 | 3 | Rules (including districts) and the suggestion engine | No | Done: signed off on 2026-11-27 at 79% precision and 55% recall |
-| 4 | Review workflow: table, groups, new-tag inbox, keyboard | No | Not started |
+| 4 | Review workflow: table, groups, new-tag inbox, keyboard | No | Built 2026-11-27, not deployed yet |
 | 5 | Apply enrichment to WordPress | Yes | Not started |
 | 6 | Pre-publish helper for drafts | Yes | Not started |
 
@@ -148,11 +153,14 @@ ai_lab_dtraleigh/
 │   └── tags/
 │       ├── _nav.html           # the tabs in workflow order, the step line, the stale banner
 │       ├── guide.html          # the Guide tab
-│       ├── posts.html          # main review table
-│       ├── post.html           # one post: its suggestion, the prompt, and the answer-key form
+│       ├── posts.html          # every post: sync, filter, generate suggestions
+│       ├── post.html           # one post: its suggestion, the prompt, its review, and the answer-key form
 │       ├── cleanup.html        # duplicate groups, merges, renames
-│       ├── groups.html         # group review
-│       ├── new_tags.html       # new-tag inbox
+│       ├── newtags.html        # the New tags inbox
+│       ├── groups.html         # groups of posts to review together
+│       ├── group.html          # one group: each suggestion with counts, decided once
+│       ├── review.html         # the keyboard review table (_review_row.html is one row)
+│       ├── stats.html          # how often you kept each source's and rule's suggestions
 │       ├── rules.html          # rules editor
 │       ├── districts.html      # map place tags to districts in bulk
 │       ├── apply.html          # dry-run preview, then confirm
@@ -165,6 +173,7 @@ ai_lab_dtraleigh/
 ├── views_cleanup.py            # Phase 2 pages: cleanup, apply, change log
 ├── views_suggest.py            # Phase 3 pages: rules, districts, one post
 ├── views_guide.py              # the Guide tab, and the banner's "Re-apply rules" button
+├── views_review.py             # Phase 4 pages: New tags, Groups, Review, Stats
 ├── templatetags/dtr_nav.py     # tab order and step text, in one place
 ├── urls.py                     # /dtraleigh/
 ├── tools.py                    # list of tools shown on the landing page
@@ -185,6 +194,7 @@ ai_lab_dtraleigh/
 │   ├── staleness.py            # counts stale suggestions; the warnings shown before and after changes
 │   ├── districts.py            # sets up the Districts group; guesses districts for place tags
 │   ├── evaluate.py             # scores suggestions against the answer key
+│   ├── review.py               # review decisions: what ends up on a post, groups, the inbox, the Stats figures
 │   └── apply.py                # runs batches (write, log), and undo
 └── management/commands/
     ├── dtr_wp_check.py         # verify credentials and permissions
@@ -216,9 +226,11 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 | `TagRule` | rule type (implies, alias, never, guidance), source tag or phrase, target tag, text, active flag, notes, and the merge batch that created it. Phase 2 creates only aliases. |
 | `TagGroup`, `TagGroupMember` | a group such as "Districts", with its description and a maximum per post (empty for no limit). Each member has its own description and points at its tag by WordPress ID, or by name until the tag exists. `Capital District` points at the `Government District` tag until Phase 2 renames it. |
 | `GroupGuess` | the model's guess of a place tag's district, for the bulk mapping, with its reason and status (to confirm, rule made, no district). Confirming one creates an Implies rule. Added in Phase 3. |
-| `Suggestion` | post, whether it's the current one, status (suggested or error; Phase 4 adds approved, skipped and applied), model, prompt version, the hashes for stale checks (the post's content and tags, the rules, the prompt), prompt, raw output, the names it left out and why, error, time taken, who made it |
+| `Suggestion` | post, whether it's the current one, status (suggested or error; the review status is on `Review`), model, prompt version, the hashes for stale checks (the post's content and tags, the rules, the prompt), prompt, raw output, the names it left out and why, error, time taken, who made it |
 | `SuggestedTag` | suggestion, tag (or a new tag's name), kind (an addition, or a flag on an existing tag), source, reason, tag group, selected flag |
 | `GoldenPost` | a post you tagged by hand: its tags when you marked it, the full set it should have, and any new tag names. It is a separate record rather than a flag on a suggestion, so the answer survives regenerating. Merges and their undos keep its tag IDs up to date. Added in Phase 3. |
+| `Review` | one per post: status (to review, approved, skipped, applied), the tags to add, the suggestions turned down, the current tags to remove, the post's tags when decided, the suggestion reviewed, and a copy of what it offered (for Stats). Tags are `{"id", "name"}` entries, with `id` null for a new tag. Kept apart from `Suggestion` so regenerating keeps it; merges and their undos keep its tag IDs up to date. Added in Phase 4. |
+| `NewTag` | one decision per proposed new tag name (normalized like duplicates): approved (with its final name), merged into an existing tag, or rejected. A row exists only once decided. Added in Phase 4. |
 | `ChangeBatch`, `Change` | per batch: who, when, site, dry-run flag, status, and the batch it undoes, if any. Per change: its type (a post's tags and categories, tag create, tag rename, tag delete, category create, category delete), what it was meant to do, the state before and after, and when it was undone. A post's tags and categories change in one request, so they share one change. |
 
 ### URL layout
@@ -228,18 +240,23 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 | GET | `/dtraleigh/` | DTRaleigh AI Tools landing page |
 | POST | `/dtraleigh/site/` | Switch between live and dev (remembered for the session) |
 | GET | `/dtraleigh/tags/guide/` | The Guide: how the tool works, this site's progress, every page and command |
-| GET | `/dtraleigh/tags/` | Posts table: filter, review, approve |
+| GET | `/dtraleigh/tags/` | Posts table: sync, filter, generate suggestions |
 | POST | `/dtraleigh/tags/reapply/` | The stale banner's "Re-apply rules" button: re-applies the rules to suggestions whose rules or tags changed |
 | GET/POST | `/dtraleigh/tags/cleanup/` | Duplicate groups, merges and renames |
-| GET | `/dtraleigh/tags/groups/` | Group review |
-| GET | `/dtraleigh/tags/new-tags/` | New-tag inbox |
+| GET/POST | `/dtraleigh/tags/new-tags/` | The New tags inbox: approve, rename, merge or reject each proposed name |
+| GET | `/dtraleigh/tags/groups/` | Groups of posts still to review: same tags, or every post with a tag |
+| GET/POST | `/dtraleigh/tags/groups/group/?same=…` or `?tag=…` | One group: decide each suggestion once; save, or save and approve all |
+| GET | `/dtraleigh/tags/review/` | The keyboard review table |
+| POST | `/dtraleigh/tags/review/<id>/` | Approve, skip or reopen one post (JSON in and out; returns the new row) |
+| GET | `/dtraleigh/tags/review/<id>/row/` | One row, after regenerating |
+| POST | `/dtraleigh/tags/review/reapply/` | Re-apply the rules to the ticked posts |
+| GET | `/dtraleigh/tags/stats/` | How often you kept each source's and each Implies rule's suggestions |
 | GET/POST | `/dtraleigh/tags/rules/` | Rules editor |
 | GET/POST | `/dtraleigh/tags/districts/` | Describe the districts; map place tags to districts in bulk |
 | POST | `/dtraleigh/tags/districts/guess/` | One model call of district guesses (25 tags). The page calls it until none are left. |
 | POST | `/dtraleigh/tags/sync/` | Sync posts and tags from WordPress |
 | GET/POST | `/dtraleigh/tags/posts/<id>/` | One post: its suggestion with sources and reasons, the prompt and raw answer, re-apply rules, and the answer-key form |
 | POST | `/dtraleigh/tags/posts/<id>/suggest/` | Create or regenerate suggestions for one post |
-| POST | `/dtraleigh/tags/posts/<id>/review/` | Save tag edits; approve or skip |
 | GET/POST | `/dtraleigh/tags/apply/` | Dry-run preview, then confirm (for merges and enrichment) |
 | GET | `/dtraleigh/tags/changes/` | Change log |
 | GET | `/dtraleigh/tags/changes/<batch>/` | One batch: every change, before and after |
@@ -1056,6 +1073,59 @@ The columns are: select box, date, title, categories, existing tags, proposed ta
 - work through a page of 50 posts with the keyboard;
 - review a group as one unit;
 - approve new tags from the inbox.
+
+### As built (2026-11-27)
+
+Nothing in Phase 4 writes to WordPress. The pages are new tabs, in the order I suggest using them:
+
+| Tab | What you do there |
+|---|---|
+| 7 New tags | Every proposed name that isn't a tag yet, from the model or typed by you, most-proposed first. Names that differ only in capitals, plurals or a leading "The" share one decision. Approve with the name in the box: edit it to rename, or type an existing tag's name to merge into it. Reject keeps it off every post. Tick several to approve or reject them together. New tags that a rule or district plans are listed apart and need no decision. |
+| 8 Groups | Posts still to review with exactly the same tags (the untagged posts are one group), or every post with a given tag. A group's page lists each suggestion with how many posts it was suggested for, starts selected on, and would be added to now. For each: leave as is, add where suggested, add to every post, or reject for all. "Save choices", or "Save and approve all". |
+| 9 Review | The plan's posts table, as its own tab: posts still to review, fewest tags first, 50 a page. Chips toggle on click or with 1–9; current tags can be marked for removal; the add-tag box autocompletes. Keys: j/k, 1–9, a, s, r, /. Row actions: approve, skip, regenerate, reopen, open in WordPress. Bulk: approve as shown, skip, regenerate, re-apply rules. |
+| Stats | From every approved and skipped post: how often you kept each source's suggestions (split by whether they started selected) and each Implies rule's. |
+
+**How a decision works** (the rules are in `tagging/review.py`):
+
+- Approving saves the row as it shows. A pre-selected tag you turned off is saved as turned down. A tag that simply stayed unselected isn't, so approving it later in New tags still reaches the post.
+- What ends up on a post, by the first rule that applies: a new tag rejected in New tags, never; a skipped post, nothing; your own choice for the post or its group; a new tag approved or merged in New tags; for an approved post, nothing else; otherwise, as it started.
+- Regenerating or re-applying replaces a suggestion but not your decisions. A suggestion that arrives after you approved isn't added; the Review page counts it as "new since you approved" and can filter for those posts.
+- A group's choices reach only posts still to review, so a group never changes a post you approved.
+- Merges in the cleanup (and their undos) move review decisions and inbox merges to the kept tag, as they already did for rules and the answer key.
+
+**Different from the plan above:**
+
+- The review table is its own **Review** tab (step 9), not the Posts table. Posts stays the place to sync, browse and generate, and shows an "approved" or "skipped" badge.
+- **Approve with nothing selected is not Skip.** An approved post can still get a new tag approved later in New tags; a skipped post is left alone for good.
+- **Only posts still to review are grouped**, so groups shrink as you go.
+- **Stale** is a badge on the row rather than a status: a stale post can still be approved, and its decisions survive regenerating.
+- The 50-post page, the group and the inbox each work without the model; only "Regenerate" calls it.
+
+**Checked locally** on the scratch copy of live (1,655 fake suggestions):
+
+- Every page renders in 170–550 ms. The largest is the untagged group of 249 posts, at 550 ms and 560 KB.
+- The Review page's script was run in jsdom against a fake server: 28 checks of the keys, clicks, typed tags, approve-and-next, skip, regenerate and bulk approve, all passing.
+- The Guide's six Mermaid diagrams parse.
+
+### Deploying Phase 4
+
+1. **Deploy** with the usual server steps. There is one new migration, `0005_review_and_new_tags`:
+   1. `python manage.py makemigrations ai_lab_dtraleigh` (it should report no changes);
+   2. `python manage.py migrate ai_lab_dtraleigh --database=ai_lab`;
+   3. `python manage.py showmigrations ai_lab_dtraleigh --database=ai_lab` should show `[X] 0005_review_and_new_tags`;
+   4. `sudo systemctl restart gunicorn-casa`.
+2. **Run the tests:** `python manage.py test ai_lab_dtraleigh --keepdb`. Expect 173 tests, all OK.
+3. Writes can stay off throughout.
+
+### Phase 4 sign-off checklist
+
+1. [ ] **Deploy and run the tests** (above).
+2. [ ] **Look at the pages.** No browser was available while building, so check the new tabs, the chips, the highlighted row and a narrow window.
+3. [ ] **New tags:** decide the names proposed for two or more posts; reject the one-offs you don't want.
+4. [ ] **Groups:** review one large group as a unit, for example Union Station, and approve it.
+5. [ ] **Review:** work through one page of 50 posts with the keyboard. Note anything slow or awkward.
+6. [ ] **Stats:** after a few hundred posts, check which sources and rules you keep. Decide whether `PRESELECT` or any rule should change (then `--reapply`).
+7. [ ] **Commit** (you).
 
 ---
 

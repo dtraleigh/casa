@@ -1955,7 +1955,8 @@ class GuideAndStaleWarningTests(Phase3TestCase):
         for command in ('dtr_wp_check', 'dtr_sync', 'dtr_snapshot', 'dtr_find_duplicates', 'dtr_apply',
                         'dtr_districts', 'dtr_suggest', 'dtr_eval'):
             self.assertContains(response, f'id="cmd-{command}"')
-        self.assertEqual([s['number'] for s in response.context['progress']], list(range(1, 9)))
+        self.assertEqual([s['number'] for s in response.context['progress']],
+                         ['1', '2', '3', '4', '5', '6a', '6b', '6c', '7', '8', '9'])
         self.client.force_login(get_user_model().objects.create_user('someone'))
         self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:guide')).status_code, 403)
 
@@ -2030,3 +2031,367 @@ class GuideAndStaleWarningTests(Phase3TestCase):
         other = SimpleNamespace(merge=SimpleNamespace(tag_wp_ids=[11, 12], final_name='Citrix'))
         _mark_prompt_changes(self.site, [renaming, keeping, other])
         self.assertEqual([renaming.changes_prompt, keeping.changes_prompt, other.changes_prompt], [True, False, False])
+
+
+# -- Phase 4: review -----------------------------------------------------------------
+
+from ai_lab_dtraleigh.models import NewTag, Review  # noqa: E402
+from ai_lab_dtraleigh.tagging import review as review_tools  # noqa: E402
+from ai_lab_dtraleigh.tagging.duplicates import normalize  # noqa: E402
+
+
+class ReviewTestCase(Phase3TestCase):
+    """Post 500 has Transit (3). Its suggestion: Union Station (model, selected), The Dillon (mention, unselected)
+    and the new tag Food Hall (unselected)."""
+
+    def setUp(self):
+        super().setUp()
+        self.staff = get_user_model().objects.create_user('staff', is_staff=True)
+        self.client.force_login(self.staff)
+        self.suggest(self.post, tags=['Union Station'], new_tags=['Food Hall'])
+
+    def suggest(self, post, **answer):
+        return generate(self.fresh(post), complete=self.fake(self.answer(**answer)))
+
+    def row(self, post=None):
+        engine = Engine(self.site)
+        return review_tools.row_for(post or self.post, engine, review_tools.Inbox(self.site, engine.rules))
+
+    @staticmethod
+    def chips(row):
+        return {c.name: (c.source, c.on) for c in row.chips}
+
+    def decide(self, status, post=None, **choices):
+        post = review_tools.with_row_data(WPPost.objects.filter(pk=(post or self.post).pk)).get()
+        return review_tools.decide(post, status, user=self.staff, **choices)
+
+    def inbox(self, name, action, typed=''):
+        return review_tools.decide_new_tag(self.site, normalize(name), name, action, typed=typed, user=self.staff)
+
+
+class ReviewDecisionTests(ReviewTestCase):
+    def test_a_row_starts_as_suggested(self):
+        row = self.row()
+        self.assertEqual(row.status, Review.OPEN)
+        self.assertEqual(self.chips(row), {'Union Station': ('model', True), 'The Dillon': ('mention', False),
+                                           'Food Hall': ('new', False)})
+        self.assertEqual([c.key for c in row.chips], ['id:2', 'id:5', 'new:Food Hall'])
+        self.assertEqual(next(c for c in row.chips if c.is_new).new_state, 'proposed')
+        self.assertEqual([t.name for t in row.adds], ['Union Station'])
+
+    def test_approve_records_what_was_added_turned_down_and_removed(self):
+        review = self.decide(Review.APPROVED, on=['id:5', 'new:Food Hall', 'id:999', 'junk'], off=['id:2'],
+                             names=['moore square', 'Brand New', ''], remove=[3, 4])
+        self.assertEqual(review.add, [{'id': 5, 'name': 'The Dillon'}, {'id': None, 'name': 'Food Hall'},
+                                      {'id': 1, 'name': 'Moore Square'}, {'id': None, 'name': 'Brand New'}])
+        self.assertEqual(review.reject, [{'id': 2, 'name': 'Union Station'}])     # it started selected
+        self.assertEqual(review.remove, [{'id': 3, 'name': 'Transit'}])          # 4 isn't the post's
+        self.assertEqual(review.base_tag_ids, [3])
+        self.assertEqual(review.decided_by_username, 'staff')
+        self.assertEqual([(o['name'], o['source'], o['selected']) for o in review.offered],
+                         [('Union Station', 'model', True), ('The Dillon', 'mention', False),
+                          ('Food Hall', 'new', False)])
+        row = self.row()
+        self.assertEqual(row.status, Review.APPROVED)
+        self.assertEqual(sorted(t.name for t in row.adds), ['Brand New', 'Food Hall', 'Moore Square', 'The Dillon'])
+        self.assertEqual([t.name for t in row.removes], ['Transit'])
+        self.assertEqual(sorted(c.name for c in row.pending_new), ['Brand New', 'Food Hall'])
+
+    def test_left_unselected_is_not_turned_down(self):
+        review = self.decide(Review.APPROVED, on=['id:2'], off=['id:5', 'new:Food Hall'])
+        self.assertEqual(review.reject, [])
+        # ...so approving Food Hall in New tags later still reaches this approved post
+        self.inbox('Food Hall', 'approve')
+        self.assertEqual(self.chips(self.row())['Food Hall'], ('new', True))
+
+    def test_decisions_survive_regenerating_and_reapplying(self):
+        self.decide(Review.APPROVED, on=['id:5'], off=['id:2', 'new:Food Hall'])
+        self.suggest(self.post, tags=['Union Station'], new_tags=['Food Hall'])
+        self.assertEqual(self.chips(self.row()), {'Union Station': ('model', False), 'The Dillon': ('mention', True),
+                                                  'Food Hall': ('new', False)})
+        reapply(Suggestion.objects.get(post=self.post, is_current=True), Engine(self.site))
+        self.assertEqual(self.row().status, Review.APPROVED)
+        self.assertEqual([t.name for t in self.row().adds], ['The Dillon'])
+
+    def test_a_suggestion_after_approval_waits(self):
+        self.decide(Review.APPROVED, on=['id:2'], off=['id:5', 'new:Food Hall'])
+        self.suggest(self.post, tags=['Union Station', 'Moore Square'])
+        row = self.row()
+        self.assertEqual([c.name for c in row.new_since], ['Moore Square'])
+        self.assertEqual(self.chips(row)['Moore Square'], ('model', False))
+        self.assertEqual([t.name for t in row.adds], ['Union Station'])
+
+    def test_skip_adds_nothing_and_reopen_keeps_choices(self):
+        self.decide(Review.SKIPPED, on=['id:2', 'id:5'], remove=[3])
+        row = self.row()
+        self.assertEqual((row.status, row.adds, row.removes), (Review.SKIPPED, [], []))
+        self.decide(Review.OPEN)
+        row = self.row()
+        self.assertEqual(row.status, Review.OPEN)
+        self.assertEqual(self.chips(row)['The Dillon'], ('mention', True))
+        self.assertEqual([t.name for t in row.removes], ['Transit'])
+
+    def test_new_tag_decisions_cover_every_post(self):
+        other = self.make_post(501, 'Another', '<p>Hello.</p>', tags=['Moore Square'])
+        self.suggest(other, new_tags=['food halls'])
+        self.decide(Review.APPROVED, on=['id:2'], off=['id:5', 'new:Food Hall'])
+        self.assertIn('renamed', self.inbox('Food Hall', 'approve', typed='Food Halls'))
+        for post, state in ((self.post, 'renamed'), (other, 'approved')):      # other proposed it as "food halls"
+            chip = next(c for c in self.row(post).chips if c.is_new)
+            self.assertEqual((chip.name, chip.on, chip.new_state), ('Food Halls', True, state))
+        # A post can still turn it down
+        self.decide(Review.APPROVED, post=other, off=['new:food halls'])
+        self.assertEqual(Review.objects.get(post=other).reject, [{'id': None, 'name': 'food halls'}])
+        self.assertFalse(next(c for c in self.row(other).chips if c.is_new).on)
+        # Merging makes it the existing tag; rejecting keeps it off everywhere, even where it was chosen
+        self.assertIn('existing tag "Charter Square"', self.inbox('Food Hall', 'approve', typed='charter square'))
+        chip = next(c for c in self.row().chips if c.ref.name == 'Food Hall')
+        self.assertEqual((chip.name, chip.is_new, chip.new_state, chip.on), ('Charter Square', False, 'merged', True))
+        self.decide(Review.APPROVED, on=['id:2', 'new:Food Hall'])
+        self.inbox('Food Hall', 'reject')
+        chip = next(c for c in self.row().chips if c.ref.name == 'Food Hall')
+        self.assertEqual((chip.disabled, chip.on), (True, False))
+        self.assertEqual([t.name for t in self.row().adds], ['Union Station'])
+        self.inbox('Food Hall', 'undo')
+        self.assertFalse(NewTag.objects.exists())
+        with self.assertRaises(ValueError):
+            self.inbox('Food Hall', 'approve', typed='x' * 80)
+
+    def test_a_merge_into_a_tag_also_suggested_shows_once_and_can_be_turned_off(self):
+        self.inbox('Food Hall', 'approve', typed='Union Station')
+        row = self.row()
+        self.assertEqual([c.name for c in row.chips], ['Union Station', 'The Dillon'])
+        self.decide(Review.APPROVED, on=['id:5'], off=['id:2'])
+        self.assertEqual([t.name for t in self.row().adds], ['The Dillon'])
+
+    def test_a_merge_into_a_tag_the_post_has_disappears(self):
+        self.inbox('Food Hall', 'approve', typed='Transit')
+        self.assertNotIn('Transit', self.chips(self.row()))
+
+    def test_proposals_are_merged_by_name(self):
+        district_tools.setup_districts(self.site)
+        other = self.make_post(501, 'Another', '<p>Hello.</p>', tags=['Moore Square'])
+        self.suggest(other, new_tags=['Food Halls'])
+        skipped = self.make_post(502, 'Skipped', '<p>Hello.</p>')
+        self.suggest(skipped, new_tags=['Rooftop Bar'])
+        self.decide(Review.SKIPPED, post=skipped)
+        self.decide(Review.OPEN, post=other, names=['Brand New'])
+        self.decide(Review.APPROVED, post=other, on=['new:Food Halls'], names=['Brand New'])
+        to_decide, planned = review_tools.proposals(self.site, review_tools.Inbox(self.site))
+        found = {p.name: (len(p.posts), len(p.by_model), len(p.by_you)) for p in to_decide}
+        self.assertEqual(found, {'Food Hall': (2, 2, 1), 'Brand New': (1, 0, 1)})
+        self.assertEqual(next(p for p in to_decide if p.name == 'Food Hall').variants, ['Food Halls'])
+        self.assertIn('Moore Square District', [p.name for p in planned])   # a district with no tag yet
+        self.assertEqual(review_tools.posts_proposing(self.site, 'food hall'), {self.post.pk, other.pk})
+
+
+class GroupReviewTests(ReviewTestCase):
+    def setUp(self):
+        super().setUp()
+        self.a = self.make_post(601, 'Plaza A', '<p>Hello.</p>', tags=['Charter Square'])
+        self.b = self.make_post(602, 'Plaza B', '<p>Hello.</p>', tags=['Charter Square'])
+        self.c = self.make_post(603, 'Plaza C', '<p>Hello.</p>', tags=['Charter Square'])
+        self.suggest(self.a, tags=['Union Station'])
+        self.suggest(self.b, tags=['Union Station'])
+        self.suggest(self.c, tags=['Moore Square'])
+
+    def rows(self):
+        engine = Engine(self.site)
+        posts = review_tools.with_row_data(review_tools.to_review(WPPost.objects.filter(site=self.site,
+                                                                                         tags__wp_id=4)))
+        return review_tools.build_rows(posts.order_by('wp_id'), engine, review_tools.Inbox(self.site, engine.rules))
+
+    def test_lines_count_each_suggestion_across_the_group(self):
+        lines = {line.chip.name: (line.suggested, line.start_on, line.on) for line in review_tools.group_lines(self.rows())}
+        self.assertEqual(lines, {'Union Station': (2, 2, 2), 'Moore Square': (1, 1, 1)})
+
+    def test_choices_reach_every_post_and_the_latest_wins(self):
+        inbox = review_tools.Inbox(self.site)
+        review_tools.decide_group(self.rows(), {'id:2': review_tools.WHERE_SUGGESTED, 'id:1': review_tools.ALL},
+                                  user=self.staff, inbox=inbox)
+        adds = {r.post.wp_id: sorted(t.name for t in r.adds) for r in self.rows()}
+        self.assertEqual(adds, {601: ['Moore Square', 'Union Station'], 602: ['Moore Square', 'Union Station'],
+                                603: ['Moore Square']})
+        self.assertTrue(all(r.status == Review.OPEN and r.yours for r in self.rows()))
+        review_tools.decide_group(self.rows(), {'id:1': review_tools.REJECT}, user=self.staff, inbox=inbox)
+        adds = {r.post.wp_id: sorted(t.name for t in r.adds) for r in self.rows()}
+        self.assertEqual(adds, {601: ['Union Station'], 602: ['Union Station'], 603: []})
+
+    def test_approving_a_group(self):
+        n = review_tools.decide_group(self.rows(), {}, approve=True, user=self.staff, inbox=review_tools.Inbox(self.site))
+        self.assertEqual(n, 3)
+        self.assertEqual(self.rows(), [])          # nothing left to review
+        self.assertEqual(Review.objects.get(post=self.c).add, [{'id': 1, 'name': 'Moore Square'}])
+
+    def test_groups_and_group_pages(self):
+        page = self.client.get(reverse('ai_lab_dtraleigh:groups'))
+        self.assertContains(page, 'same=4')
+        self.assertContains(page, 'tag=charter-square')
+        url = reverse('ai_lab_dtraleigh:group') + '?same=4'
+        page = self.client.get(url)
+        self.assertContains(page, '2 of 3')
+        lines = page.context['common'] + page.context['rare']
+        form = {'same': '4', 'lines': len(lines), 'action': 'save'}
+        for line in lines:
+            form[f'k{line.index}'] = line.key
+            form[f'c{line.index}'] = review_tools.REJECT if line.chip.name == 'Moore Square' else ''
+        self.assertRedirects(self.client.post(reverse('ai_lab_dtraleigh:group'), form), url)
+        self.assertEqual(Review.objects.get(post=self.c).reject, [{'id': 1, 'name': 'Moore Square'}])
+        form['action'] = 'approve'
+        self.client.post(reverse('ai_lab_dtraleigh:group'), form)
+        self.assertEqual(Review.objects.filter(status=Review.APPROVED).count(), 3)
+        self.assertContains(self.client.get(url), 'Nothing left to review in this group')
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:group') + '?tag=charter-square'),
+                            'Nothing left to review')
+        self.assertRedirects(self.client.get(reverse('ai_lab_dtraleigh:group')), reverse('ai_lab_dtraleigh:groups'))
+
+
+class ReviewPageTests(ReviewTestCase):
+    def decide_json(self, post, **body):
+        return self.client.post(reverse('ai_lab_dtraleigh:review_decide', args=[post.pk]), json.dumps(body),
+                                content_type='application/json')
+
+    def test_pages_need_staff_and_writes_need_post(self):
+        urls = [reverse(f'ai_lab_dtraleigh:{name}') for name in ('review', 'newtags', 'groups', 'stats')]
+        urls.append(reverse('ai_lab_dtraleigh:group') + '?same=none')
+        for url in urls:
+            self.assertEqual(self.client.get(url).status_code, 200, url)
+        self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:review_decide', args=[self.post.pk])).status_code, 405)
+        self.assertEqual(self.client.post(reverse('ai_lab_dtraleigh:review_row', args=[self.post.pk])).status_code, 405)
+        self.client.force_login(get_user_model().objects.create_user('someone'))
+        for url in urls:
+            self.assertEqual(self.client.get(url).status_code, 403, url)
+
+    def test_the_review_table(self):
+        untagged = self.make_post(510, 'Untagged one', '<p>Hello.</p>')
+        self.suggest(untagged, tags=['Moore Square'])
+        self.make_post(511, 'Not suggested yet', '<p>Hello.</p>')
+        page = self.client.get(reverse('ai_lab_dtraleigh:review'))
+        self.assertEqual([r.post.wp_id for r in page.context['rows']], [510, 500])     # fewest tags first
+        self.assertContains(page, 'data-key="id:2"')
+        self.assertContains(page, 'dtr-chip-on')
+        self.assertContains(page, '<kbd>j</kbd>')
+        self.assertContains(page, 'Step 9:')
+        self.assertEqual([r.post.wp_id for r in self.client.get(reverse('ai_lab_dtraleigh:review') + '?review=none')
+                         .context['rows']], [511])
+
+    def test_deciding_from_the_table(self):
+        response = self.decide_json(self.post, action='approve', on=['id:2'], off=['id:5'], names=['Brand New'],
+                                    remove=[3])
+        data = response.json()
+        self.assertEqual(data['status'], Review.APPROVED)
+        self.assertIn('Approved', data['html'])
+        self.assertIn('dtr-removed', data['html'])
+        self.assertEqual(Review.objects.get(post=self.post).decided_by_username, 'staff')
+        self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:review')).context['rows'], [])
+        self.assertEqual(len(self.client.get(reverse('ai_lab_dtraleigh:review') + '?review=approved')
+                             .context['rows']), 1)
+        self.assertEqual(self.decide_json(self.post, action='reopen').json()['status'], Review.OPEN)
+        bad = self.client.post(reverse('ai_lab_dtraleigh:review_decide', args=[self.post.pk]), 'not json',
+                               content_type='application/json')
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.decide_json(self.post, action='delete').status_code, 400)
+        row = self.client.get(reverse('ai_lab_dtraleigh:review_row', args=[self.post.pk])).json()
+        self.assertIn(f'id="row-{self.post.pk}"', row['html'])
+
+    def test_nothing_is_sent_to_wordpress(self):
+        with mock.patch.object(WordPressClient, '__init__', side_effect=AssertionError('no WordPress calls')):
+            self.decide_json(self.post, action='approve', on=['id:2'], names=['Brand New'])
+            self.client.post(reverse('ai_lab_dtraleigh:newtags'), {'act': 'approve:brand new'})
+            self.client.get(reverse('ai_lab_dtraleigh:stats'))
+        self.assertEqual(NewTag.objects.get().status, NewTag.APPROVED)
+
+    def test_new_since_filter_and_bulk_reapply(self):
+        self.decide_json(self.post, action='approve', on=['id:2'])
+        self.suggest(self.post, tags=['Union Station', 'Moore Square'])
+        rows = self.client.get(reverse('ai_lab_dtraleigh:review') + '?review=new_since').context['rows']
+        self.assertEqual([c.name for c in rows[0].new_since], ['Moore Square'])
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:review') + '?review=approved'),
+                            '1 new since you approved')
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=3, target_wp_id=7,
+                               target_name='Government District')
+        back = reverse('ai_lab_dtraleigh:review') + '?review=approved'
+        response = self.client.post(reverse('ai_lab_dtraleigh:review_reapply'), {'post': [self.post.pk], 'next': back})
+        self.assertRedirects(response, back)
+        self.assertEqual(Suggestion.objects.get(post=self.post, is_current=True).rules_hash, Engine(self.site).rules_hash)
+        self.assertEqual(Review.objects.get(post=self.post).status, Review.APPROVED)     # kept
+
+    def test_new_tags_page(self):
+        url = reverse('ai_lab_dtraleigh:newtags')
+        page = self.client.get(url)
+        self.assertContains(page, 'Food Hall')
+        self.assertContains(page, 'newtag=food+hall')
+        self.client.post(url, {'act': 'approve:food hall', 'name:food hall': 'Food Halls'})
+        self.assertEqual(NewTag.objects.get().final_name, 'Food Halls')
+        self.assertContains(self.client.get(url + '?show=approved'), 'Food Halls')
+        self.client.post(url, {'bulk': 'reject', 'pick': ['food hall', 'not proposed']})
+        self.assertEqual(NewTag.objects.get().status, NewTag.REJECTED)
+        response = self.client.post(url, {'act': 'approve:food hall', 'name:food hall': 'y' * 70}, follow=True)
+        self.assertContains(response, 'too long')
+        self.assertRedirects(self.client.post(url, {'act': 'undo:food hall', 'next': url + '?show=rejected'}),
+                             url + '?show=rejected')
+        self.assertFalse(NewTag.objects.exists())
+
+    def test_stats(self):
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=3, target_wp_id=7,
+                               target_name='Government District')
+        self.suggest(self.post, tags=['Union Station'], new_tags=['Food Hall'])
+        self.decide_json(self.post, action='approve', on=['id:2', 'id:7'], off=['id:5', 'new:Food Hall'],
+                         names=['Citrix'])
+        stats = review_tools.acceptance(self.site)
+        by_source = {s.source: (s.started_on.offered, s.started_on.kept, s.started_off.offered, s.started_off.kept)
+                     for s in stats.by_source()}
+        self.assertEqual(by_source, {'rule': (1, 1, 0, 0), 'model': (1, 1, 0, 0), 'mention': (0, 0, 1, 0),
+                                     'new': (0, 0, 1, 0)})
+        self.assertEqual(dict((rule, (t.offered, t.kept)) for rule, t in stats.by_rule()),
+                         {'Transit implies Government District': (1, 1)})
+        self.assertEqual((stats.preselected.pct, stats.typed, stats.recall_pct), (100, 1, 67))
+        self.inbox('Food Hall', 'approve')
+        self.assertEqual(review_tools.acceptance(self.site).sources['new'].started_off.kept, 1)
+        page = self.client.get(reverse('ai_lab_dtraleigh:stats'))
+        self.assertContains(page, 'Transit implies Government District')
+        self.assertContains(page, '1 of 1 (100%)')
+
+    def test_post_and_posts_pages_show_the_review(self):
+        self.decide_json(self.post, action='approve', on=['id:2'], remove=[3])
+        page = self.client.get(reverse('ai_lab_dtraleigh:post', args=[self.post.pk]))
+        self.assertContains(page, 'Would add:</strong>')
+        self.assertContains(page, 'Would remove:</strong> Transit')
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:posts')), f'?post={self.post.pk}&amp;review=all')
+
+    def test_tabs_include_the_review_steps(self):
+        html = self.client.get(reverse('ai_lab_dtraleigh:newtags')).content.decode()
+        html = html[html.index('dtr-tabs'):]
+        order = ['rules', 'newtags', 'groups', 'review', 'stats']
+        positions = [html.index(f'href="{reverse(f"ai_lab_dtraleigh:{name}")}"') for name in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('Step 7:', html)
+        self.assertIn('Next: Groups', html)
+        stats_tab = html[html.index(f'href="{reverse("ai_lab_dtraleigh:stats")}"'):][:400]
+        self.assertNotIn('dtr-step', stats_tab.split('</a>')[0])
+
+
+class MergeKeepsReviewDecisions(CleanupTestCase):
+    def test_review_choices_and_inbox_merges_follow_a_merge_and_its_undo(self):
+        post = WPPost.objects.get(site=self.site, wp_id=101)
+        review = Review.objects.create(post=post, status=Review.APPROVED, base_tag_ids=[10, 12],
+                                       add=[{'id': 11, 'name': 'capital blvd'}, {'id': None, 'name': 'Food Hall'}],
+                                       reject=[{'id': 13, 'name': 'Union Station'}],
+                                       remove=[{'id': 10, 'name': 'capital boulevard'}],
+                                       offered=[{'id': 11, 'name': 'capital blvd', 'source': 'model', 'selected': True}])
+        decision = NewTag.objects.create(site=self.site, key='cap', name='Cap', status=NewTag.MERGED, merge_wp_id=10,
+                                         merge_name='capital boulevard')
+        batch, = self.run_items(merges=[self.approve_merge([10, 11], 11, 'Capital Boulevard')])
+        review.refresh_from_db()
+        decision.refresh_from_db()
+        self.assertEqual(review.remove, [{'id': 11, 'name': 'Capital Boulevard'}])
+        self.assertEqual(review.base_tag_ids, [11, 12])
+        self.assertEqual(review.add[0], {'id': 11, 'name': 'capital blvd'})        # the keeper keeps its ID
+        self.assertEqual((decision.merge_wp_id, decision.merge_name), (11, 'Capital Boulevard'))
+        undo = self.undo(batch)
+        recreated = undo.remap['tags:10']
+        review.refresh_from_db()
+        decision.refresh_from_db()
+        self.assertEqual(review.remove, [{'id': recreated, 'name': 'capital boulevard'}])
+        self.assertEqual(review.base_tag_ids, sorted([recreated, 12]))
+        self.assertEqual((decision.merge_wp_id, decision.merge_name), (recreated, 'capital boulevard'))

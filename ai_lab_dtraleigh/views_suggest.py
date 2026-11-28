@@ -18,6 +18,7 @@ from ai_lab_dtraleigh.models import (
     GoldenPost, GroupGuess, Suggestion, SuggestedTag, TagGroupMember, TagRule, WPPost, WPTag,
 )
 from ai_lab_dtraleigh.tagging import districts as district_tools
+from ai_lab_dtraleigh.tagging import review as review_tools
 from ai_lab_dtraleigh.tagging.candidates import PostText
 from ai_lab_dtraleigh.tagging.rules import RuleSet
 from ai_lab_dtraleigh.tagging.staleness import ChangeWatch
@@ -328,6 +329,7 @@ def post_view(request, post_id):
                  + [n for n in golden.new_tag_names if n.casefold() not in suggested_new])
     return _render(request, 'ai_lab_dtraleigh/tags/post.html', {
         'post': post,
+        'row': review_tools.row_for(post, engine, review_tools.Inbox(post.site, engine.rules)),
         'tags': tags,
         'flags': flags,
         'suggestion': suggestion,

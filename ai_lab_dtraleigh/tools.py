@@ -18,10 +18,11 @@ TOOLS = (
             'Browse every dtraleigh.com post with its tags, and clean up the tag list: merge '
             'duplicates, fix names and turn unused categories into tags, with a dry run and undo. '
             'Suggest more tags for each post from rules, district mapping and the local model, '
-            'and score the suggestions against posts you tagged by hand.'
+            'score the suggestions against posts you tagged by hand, then review them: new tags once, '
+            'groups of similar posts at a time, and the rest post by post with the keyboard.'
         ),
         url_name='ai_lab_dtraleigh:posts',
         icon='bi-tags',
-        status='Suggestions',
+        status='Review',
     ),
 )

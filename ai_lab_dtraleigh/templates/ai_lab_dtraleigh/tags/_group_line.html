@@ -1,0 +1,18 @@
+{# One suggestion across a group: `line` is a tagging.review.Line, `rows` the group's posts. #}
+<tr>
+    <td>
+        <span class="badge rounded-pill dtr-chip dtr-src-{{ line.chip.source }}{% if line.chip.is_new %} dtr-chip-new{% endif %}"
+              title="{{ line.chip.title }}">{{ line.chip.name }}{% if line.chip.is_new %}<span class="dtr-chip-source">new</span>{% endif %}</span>
+        {% if line.reasons %}<div class="small text-body-secondary">{{ line.reasons.0|truncatechars:140 }}</div>{% endif %}
+        <input type="hidden" name="k{{ line.index }}" value="{{ line.key }}">
+    </td>
+    <td class="text-end text-nowrap">{{ line.suggested }} of {{ rows|length }}</td>
+    <td class="text-end">{{ line.start_on }}</td>
+    <td class="text-end">{{ line.on }}{% if line.added or line.rejected %}<div class="small text-body-secondary" title="Chosen by you">{% if line.added %}+{{ line.added }}{% endif %}{% if line.added and line.rejected %} {% endif %}{% if line.rejected %}&minus;{{ line.rejected }}{% endif %} chosen</div>{% endif %}</td>
+    <td class="small">{{ line.source_summary|default:"you" }}</td>
+    <td>
+        <select class="form-select form-select-sm g-choice" name="c{{ line.index }}" aria-label="Your choice for {{ line.chip.name }}">
+            {% for value, label in choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+        </select>
+    </td>
+</tr>

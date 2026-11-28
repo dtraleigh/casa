@@ -1,0 +1,64 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Groups{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<h1 class="h3 mb-1">Groups</h1>
+<p class="text-body-secondary small">
+    Posts that share tags often need the same new ones: a group of posts about one building, written years apart.
+    Open a group to see every suggestion made for its posts with a count, such as "Transit: suggested for 18 of 24",
+    and decide each one once for all of them. Then approve the group, or look at the few exceptions one by one.
+    Only the {{ waiting }} post{{ waiting|pluralize }} still to review are counted here, so groups shrink as you go.
+</p>
+
+<div class="row g-4">
+<div class="col-12 col-lg-6">
+    <h2 class="h5">Exactly the same tags</h2>
+    <p class="small text-body-secondary">{{ same|length }} group{{ same|length|pluralize }} of two or more posts, {{ in_same }} posts in all.</p>
+    {% if same %}
+    <table class="table table-sm">
+        <thead><tr><th scope="col">Tags</th><th scope="col" class="text-end">Posts</th></tr></thead>
+        <tbody>
+        {% for key, label, n in same %}
+            <tr>
+                <td><a href="{% url 'ai_lab_dtraleigh:group' %}?same={{ key }}">{{ label }}</a></td>
+                <td class="text-end">{{ n }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+        <p class="text-body-secondary">None left.</p>
+    {% endif %}
+</div>
+
+<div class="col-12 col-lg-6">
+    <h2 class="h5">Every post with a tag</h2>
+    <p class="small text-body-secondary">Wider than the groups on the left: every post still to review that has the tag,
+        whatever else it has.</p>
+    <form method="get" class="d-flex gap-2 mb-2">
+        <input class="form-control form-control-sm" type="search" name="q" value="{{ q }}" placeholder="Tag name contains"
+               aria-label="Tag name contains">
+        <button class="btn btn-sm btn-outline-primary" type="submit">Find</button>
+    </form>
+    {% if by_tag %}
+    <table class="table table-sm">
+        <thead><tr><th scope="col">Tag</th><th scope="col" class="text-end">Posts</th></tr></thead>
+        <tbody>
+        {% for t, n in by_tag %}
+            <tr>
+                <td><a href="{% url 'ai_lab_dtraleigh:group' %}?tag={{ t.slug|urlencode }}">{{ t.name }}</a></td>
+                <td class="text-end">{{ n }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% if by_tag_total > by_tag|length %}<p class="small text-body-secondary">The {{ by_tag|length }} largest of {{ by_tag_total }}. Search to find others.</p>{% endif %}
+    {% else %}
+        <p class="text-body-secondary">None{% if q %} match{% endif %}.</p>
+    {% endif %}
+</div>
+</div>
+{% endblock %}

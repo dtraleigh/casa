@@ -7,9 +7,10 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from ai_lab_dtraleigh.models import (
-    CategoryConversion, ChangeBatch, GoldenPost, GroupGuess, Suggestion, TagMerge, TagRule, WPPost,
+    CategoryConversion, ChangeBatch, GoldenPost, GroupGuess, Review, Suggestion, TagMerge, TagRule, WPPost,
 )
 from ai_lab_dtraleigh.tagging import districts as district_tools
+from ai_lab_dtraleigh.tagging import review as review_tools
 from ai_lab_dtraleigh.tagging.staleness import describe_hours, seconds_per_post, stale_summary
 from ai_lab_dtraleigh.tagging.suggest import reapply_site
 from ai_lab_dtraleigh.views import _render, _safe_next, current_site, staff_required
@@ -18,7 +19,7 @@ DONE, TODO, ATTENTION, LATER = 'done', 'todo', 'attention', 'later'
 
 
 def _step(number, title, url_name, state, detail):
-    return {'number': number, 'title': title, 'url': reverse(f'ai_lab_dtraleigh:{url_name}'), 'state': state,
+    return {'number': str(number), 'title': title, 'url': reverse(f'ai_lab_dtraleigh:{url_name}'), 'state': state,
             'detail': detail}
 
 
@@ -71,7 +72,7 @@ def _progress(site):
     rules = dict(TagRule.objects.filter(site=site, is_active=True).values_list('rule_type')
                  .annotate(n=Count('id')).order_by())
     labels = dict(TagRule.TYPE_CHOICES)
-    steps.append(_step(6, 'Rules', 'rules', DONE if rules else LATER,
+    steps.append(_step('6a', 'Rules', 'rules', DONE if rules else LATER,
                        ', '.join(f'{labels[t]}: {n}' for t, n in sorted(rules.items())) or 'No rules yet.'))
 
     current = Suggestion.objects.filter(post=OuterRef('pk'), is_current=True)
@@ -84,11 +85,42 @@ def _progress(site):
     detail += f', {errors} with errors.' if errors else '.'
     if missing:
         detail += f' The rest take {hours}: run dtr_suggest overnight.'
-    steps.append(_step(7, 'Generate suggestions', 'posts', DONE if have and not missing and not errors
+    steps.append(_step('6b', 'Generate suggestions', 'posts', DONE if have and not missing and not errors
                        else (ATTENTION if have else TODO), detail))
     golden = GoldenPost.objects.filter(post__site=site).count()
-    steps.append(_step(8, 'Build the answer key', 'posts', DONE if golden >= 30 else (ATTENTION if golden else TODO),
-                       f'{golden} post(s) tagged by hand. Aim for about 30.'))
+    steps.append(_step('6c', 'Build the answer key', 'posts', DONE if golden >= 30 else (ATTENTION if golden else TODO),
+                       f'{golden} post(s) tagged by hand. Aim for about 30, then score them with dtr_eval (6d).'))
+    steps.extend(_review_steps(site, have))
+    return steps
+
+
+def _review_steps(site, suggested):
+    """Steps 7-9: new tags, groups and the Review table."""
+    inbox = review_tools.Inbox(site)
+    proposals, _ = review_tools.proposals(site, inbox)
+    undecided = [p for p in proposals if p.decision is None]
+    decided = len(proposals) - len(undecided)
+    later = LATER if not suggested else None
+    steps = [_step(7, 'Decide new tags', 'newtags',
+                   later or (ATTENTION if undecided else DONE),
+                   f'{len(undecided)} new tag name(s) to decide '
+                   f'({sum(1 for p in undecided if len(p.posts) > 1)} proposed for two or more posts), {decided} decided.')]
+
+    waiting = list(review_tools.to_review(WPPost.objects.filter(site=site)).values_list('pk', flat=True))
+    sizes = {}
+    for ids in review_tools.tag_sets(site, waiting).values():
+        sizes[ids] = sizes.get(ids, 0) + 1
+    groups = sorted((n for n in sizes.values() if n > 1), reverse=True)
+    steps.append(_step(8, 'Review groups', 'groups', later or (ATTENTION if groups else DONE),
+                       f'{len(groups)} group(s) of posts with the same tags still to review'
+                       + (f', the largest with {groups[0]} posts.' if groups else '.')))
+
+    decisions = dict(Review.objects.filter(post__site=site).values_list('status').annotate(n=Count('id')).order_by())
+    finished = sum(decisions.get(s, 0) for s in Review.FINISHED)
+    steps.append(_step(9, 'Review the rest', 'review',
+                       later or (ATTENTION if waiting else (DONE if finished else TODO)),
+                       f'{len(waiting)} post(s) to review, {decisions.get(Review.APPROVED, 0)} approved, '
+                       f'{decisions.get(Review.SKIPPED, 0)} skipped.'))
     return steps
 
 

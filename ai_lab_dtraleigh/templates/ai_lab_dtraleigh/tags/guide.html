@@ -38,6 +38,7 @@
         <a href="#happy-path">The happy path</a>
         <a href="#suggestions">How suggestions are made</a>
         <a href="#stale">Stale suggestions</a>
+        <a href="#reviewing">How review decisions work</a>
         <a href="#pages">The pages, one by one</a>
         <a class="sub" href="#page-posts">Posts</a>
         <a class="sub" href="#page-post">A post's page</a>
@@ -46,6 +47,10 @@
         <a class="sub" href="#page-changes">Change log</a>
         <a class="sub" href="#page-districts">Districts</a>
         <a class="sub" href="#page-rules">Rules</a>
+        <a class="sub" href="#page-newtags">New tags</a>
+        <a class="sub" href="#page-groups">Groups</a>
+        <a class="sub" href="#page-review">Review</a>
+        <a class="sub" href="#page-stats">Stats</a>
         <a href="#edge-cases">Edge cases and problems</a>
         <a href="#commands">Commands</a>
         <a class="sub" href="#cmd-dtr_wp_check">dtr_wp_check</a>
@@ -78,6 +83,8 @@
         You decide every change, see a dry run, and can undo any batch.</li>
     <li><strong>Suggest tags for every post.</strong> Code and a local model (Ollama, on emo-server) read each post
         and suggest tags. Rules you write and the district map are applied by code, so they're always followed.</li>
+    <li><strong>Review the suggestions.</strong> Decide each proposed new tag once, decide whole groups of similar posts
+        at a time, and go through the rest post by post with the keyboard. Approved posts wait to be written to WordPress.</li>
 </ol>
 <p>
     casa keeps its own copy of the site's posts, tags and categories, made by <strong>syncing</strong>. Everything
@@ -92,11 +99,11 @@ flowchart LR
     COPY --> SUGG["Suggestions"]
     RULES["Your rules and<br/>the district map"] --> SUGG
     MODEL["Local model<br/>(Ollama)"] --> SUGG
-    SUGG -.->|"Phases 4 and 5:<br/>review, then apply"| WP
+    SUGG --> REVIEW["Review: new tags,<br/>groups, post by post"]
+    REVIEW -.->|"Phase 5: apply,<br/>not built yet"| WP
 </pre>
 <p class="small text-body-secondary">
-    Reviewing suggestions post by post (Phase 4) and writing them to WordPress (Phase 5) aren't built yet. Today,
-    suggestions are for reading on the Posts tab and on each post's page.
+    Writing reviewed tags to WordPress (Phase 5) isn't built yet. Approving a post saves your decision in casa, ready for it.
 </p>
 
 {# ============================================================================ progress #}
@@ -143,8 +150,9 @@ flowchart LR
 <h2 class="h4" id="happy-path">The happy path</h2>
 <p>
     The tabs run left to right in this order, and their numbers are the step numbers below.
-    The first four steps clean up the tags; the rest suggest new ones. Clean up first: suggesting against a messy tag
-    list spreads the mess, and merges after that mean re-applying the rules.
+    Steps 1&ndash;4 clean up the tags, 5&ndash;6 suggest new ones, and 7&ndash;9 review the suggestions. Clean up first:
+    suggesting against a messy tag list spreads the mess, and merges after that mean re-applying the rules. Step 6 is a
+    loop: add rules, generate, score, and repeat until the scores are good enough.
 </p>
 <pre class="mermaid">
 flowchart TD
@@ -152,12 +160,15 @@ flowchart TD
     S2 --> S3["3. Dry run, then apply<br/>Apply tab"]
     S3 --> S4["4. Check, or undo<br/>Change log"]
     S4 --> S5["5. Describe districts, map place tags<br/>Districts tab"]
-    S5 --> S6["6. Add and tune rules<br/>Rules tab"]
-    S6 --> S7["7. Generate suggestions<br/>dtr_suggest, overnight"]
-    S7 --> S8["8. Build the answer key<br/>about 30 posts, by hand"]
-    S8 --> S9["9. Score the suggestions<br/>dtr_eval"]
-    S9 -->|"below the target"| S6
-    S9 -->|"good enough"| S10["10. Review and apply<br/>Phases 4 and 5, not built yet"]
+    S5 --> S6A["6a. Add and tune rules<br/>Rules tab"]
+    S6A --> S6B["6b. Generate suggestions<br/>dtr_suggest, overnight"]
+    S6B --> S6C["6c. Build the answer key<br/>about 30 posts, by hand"]
+    S6C --> S6D["6d. Score the suggestions<br/>dtr_eval"]
+    S6D -->|"below the target"| S6A
+    S6D -->|"good enough"| S7["7. Decide new tags<br/>New tags tab"]
+    S7 --> S8["8. Review groups<br/>Groups tab"]
+    S8 --> S9["9. Review the rest<br/>Review tab, keyboard"]
+    S9 --> S10["10. Write to WordPress<br/>Phase 5, not built yet"]
 </pre>
 
 <div class="vstack gap-2">
@@ -188,29 +199,47 @@ flowchart TD
     correct each guess. Each confirmed guess becomes an Implies rule.
 </div></div>
 <div class="card step-card"><div class="card-body py-2">
-    <strong>6. Rules</strong> (<a href="{% url 'ai_lab_dtraleigh:rules' %}">Rules</a>). Add Implies, Alias and Never
+    <strong>6a. Rules</strong> (<a href="{% url 'ai_lab_dtraleigh:rules' %}">Rules</a>). Add Implies, Alias and Never
     rules for what you know (and Guidance for the model, sparingly). Keep the prompt-changing edits, Guidance and
-    district descriptions, together, before the long run in step 7.
+    district descriptions, together, before the long run in 6b.
 </div></div>
 <div class="card step-card"><div class="card-body py-2">
-    <strong>7. Generate suggestions.</strong> Try a few from the Posts tab first (tick posts, then "Generate"), and read
+    <strong>6b. Generate suggestions.</strong> Try a few from the Posts tab first (tick posts, then "Generate"), and read
     their post pages. Then run them all, in tmux, while Mycroft is idle:
     <code>python manage.py dtr_suggest --site {{ key }}</code>. At about {{ seconds_per_post }} seconds a post, all
     {{ published }} published posts take {{ all_hours }}. Afterwards, retry any failures
     with <code>--status error</code>.
 </div></div>
 <div class="card step-card"><div class="card-body py-2">
-    <strong>8. Build the answer key.</strong> On about 30 varied posts' pages, tick every tag the post should have, add
+    <strong>6c. Build the answer key.</strong> On about 30 varied posts' pages, tick every tag the post should have, add
     any missing ones by name, and save. Include untagged old posts, Pic of the Week posts and round-ups. This only saves
     your answers in casa.
 </div></div>
 <div class="card step-card"><div class="card-body py-2">
-    <strong>9. Score.</strong> <code>python manage.py dtr_eval --site {{ key }} --rules on</code>. It suggests for each
-    answer-key post again and compares with your answers. If it falls short, go back to step 6: turn off rules that
+    <strong>6d. Score.</strong> <code>python manage.py dtr_eval --site {{ key }} --rules on</code>. It suggests for each
+    answer-key post again and compares with your answers. If it falls short, go back to 6a: turn off rules that
     misfire, then score again. Rule changes need only "Re-apply rules", not another long run.
 </div></div>
 <div class="card step-card"><div class="card-body py-2">
-    <strong>10. Review and apply</strong>, post by post: Phases 4 and 5, not built yet.
+    <strong>7. Decide new tags</strong> (<a href="{% url 'ai_lab_dtraleigh:newtags' %}">New tags</a>). Every tag name
+    the model proposed that doesn't exist yet, with how many posts it was proposed for. Approve it (renaming it if you
+    like), merge it into an existing tag by typing that tag's name, or reject it. One decision covers every post. Start
+    with the names proposed for two or more posts; reject the one-offs you don't want in bulk.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>8. Review groups</strong> (<a href="{% url 'ai_lab_dtraleigh:groups' %}">Groups</a>). Open the largest group
+    of posts with the same tags. For each suggestion, choose once for the whole group, then "Save and approve all".
+    The posts without tags are one big group too: decide its most common suggestions, save, and leave the rest to step 9.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>9. Review the rest</strong> (<a href="{% url 'ai_lab_dtraleigh:review' %}">Review</a>). Posts still to review,
+    fewest tags first, 50 to a page. Press <kbd>j</kbd> to start, glance at the row, fix a chip with
+    <kbd>1</kbd>&ndash;<kbd>9</kbd> if needed, and press <kbd>a</kbd>. Check
+    <a href="{% url 'ai_lab_dtraleigh:stats' %}">Stats</a> now and then to see which sources and rules you keep, and turn
+    off what you keep rejecting.
+</div></div>
+<div class="card step-card"><div class="card-body py-2">
+    <strong>10. Write to WordPress</strong>: Phase 5, not built yet. The approved posts wait in casa until then.
 </div></div>
 </div>
 
@@ -251,9 +280,10 @@ flowchart LR
         unselected. One wrong model pick then costs one wrong tag, not two.</li>
     <li>The model's own district picks and its doubts about current tags ("flags") are hidden: in the first evaluation
         they were right 6% and 8% of the time. Districts come only from confirmed rules.</li>
-    <li>On the Posts tab and a post's page, a filled chip <span class="badge rounded-pill dtr-chip dtr-chip-on">starts selected</span>,
+    <li>On every page, a filled chip <span class="badge rounded-pill dtr-chip dtr-chip-on">starts selected</span>,
         an outlined one <span class="badge rounded-pill dtr-chip">starts unselected</span>, and a dashed one is a
-        <span class="badge rounded-pill dtr-chip dtr-chip-new">new tag</span>. Hover a chip for its reason.</li>
+        <span class="badge rounded-pill dtr-chip dtr-chip-new">new tag</span>. Hover a chip for its reason. On the
+        Review page, a chip shows your decision instead, and clicking it changes it.</li>
     <li>Answers are capped at 4,096 tokens and a broken answer is retried once, so a model stuck repeating itself fails in
         minutes rather than 15. A failed post keeps the tags code found.</li>
 </ul>
@@ -279,7 +309,7 @@ flowchart TD
     Q -->|"an Implies, Alias or Never rule,<br/>a confirmed district guess,<br/>an applied merge or rename"| R["Rules or tags changed:<br/>Re-apply rules.<br/>Seconds, no model."]
     Q -->|"a Guidance rule,<br/>a district description,<br/>a renamed district tag"| P["Prompt changed:<br/>every post needs the model.<br/>dtr_suggest --status stale, hours."]
     Q -->|"a post edited in WordPress,<br/>then synced"| E["Post edited:<br/>that post needs the model.<br/>dtr_suggest --status stale."]
-    Q -->|"cleanup decisions,<br/>the answer key"| N["Nothing goes stale"]
+    Q -->|"cleanup decisions, the answer key,<br/>review decisions, new-tag decisions"| N["Nothing goes stale"]
 </pre>
 <div class="table-responsive">
 <table class="table table-sm align-middle">
@@ -295,6 +325,7 @@ flowchart TD
         <tr><td>Edit a post in WordPress, then sync</td><td>WordPress, then Posts</td><td>that post</td><td>the model</td></tr>
         <tr><td>Change a post's tags in WordPress, then sync</td><td>WordPress, then Posts</td><td>that post</td><td>Re-apply rules</td></tr>
         <tr><td>Cleanup decisions, the answer key, guessing districts</td><td>Cleanup, post pages, Districts</td><td>nothing</td><td>&mdash;</td></tr>
+        <tr><td>Approve, skip or reopen a post; decide a group or a new tag</td><td>Review, Groups, New tags</td><td>nothing</td><td>&mdash;</td></tr>
     </tbody>
 </table>
 </div>
@@ -305,9 +336,59 @@ flowchart TD
     <code>dtr_suggest --status all --model …</code>).
 </p>
 <p class="small">
+    <strong>Your review decisions survive both.</strong> Regenerating or re-applying replaces a suggestion, but what you
+    decided is kept on the post. A tag that's newly suggested after you approved a post isn't added to it: the Review
+    page counts it as "new since you approved", so you can reopen the post and look.
+</p>
+<p class="small">
     <strong>Tip:</strong> batch your prompt changes. Edit all the district descriptions and Guidance in one sitting,
     check the result on a few posts with "Regenerate" on their pages, then do one overnight run.
 </p>
+
+{# ============================================================================ reviewing #}
+<h2 class="h4" id="reviewing">How review decisions work</h2>
+<p>
+    Reviewing writes nothing to WordPress. Each post gets a status, and your decisions are saved on the post in casa:
+</p>
+<div class="table-responsive">
+<table class="table table-sm">
+    <thead><tr><th scope="col">Status</th><th scope="col">Means</th></tr></thead>
+    <tbody>
+        <tr><td>Not started</td><td>No suggestion yet. Press <kbd>r</kbd> on the Review page, or run <code>dtr_suggest</code>.</td></tr>
+        <tr><td>To review</td><td>Waiting for you. "2 decided" means a group already decided some of its tags.</td></tr>
+        <tr><td><span class="badge text-bg-success">Approved</span></td><td>Reviewed; what's selected is queued to be written in Phase 5.</td></tr>
+        <tr><td><span class="badge text-bg-secondary">Skipped</span></td><td>Reviewed; no changes wanted. Nothing will be written for it, not even approved new tags.</td></tr>
+        <tr><td>Applied</td><td>Written to WordPress (Phase 5), with the date.</td></tr>
+        <tr><td>Error, stale</td><td>As on the Posts tab. You can still approve; your decisions are kept when it's regenerated.</td></tr>
+    </tbody>
+</table>
+</div>
+<p>Whether a suggested tag ends up on a post is decided by the first of these that applies:</p>
+<pre class="mermaid">
+flowchart TD
+    T["A suggested tag on a post"] --> R1{"A new tag rejected<br/>in New tags?"}
+    R1 -->|"yes"| NO["Not added"]
+    R1 -->|"no"| R2{"The post<br/>is skipped?"}
+    R2 -->|"yes"| NO
+    R2 -->|"no"| R3{"You chose it for this post,<br/>here or for its group?"}
+    R3 -->|"added it"| YES["Added"]
+    R3 -->|"turned it down"| NO
+    R3 -->|"no choice"| R4{"A new tag approved or<br/>merged in New tags?"}
+    R4 -->|"yes"| YES
+    R4 -->|"no"| R5{"The post is<br/>already approved?"}
+    R5 -->|"yes: it came later"| WAIT["Not added:<br/>new since you approved"]
+    R5 -->|"no"| R6{"Does it start<br/>selected?"}
+    R6 -->|"yes"| YES
+    R6 -->|"no"| NO
+</pre>
+<ul class="small">
+    <li><strong>Approve</strong> saves the row as it shows: filled chips are added, struck-through current tags removed.
+        A pre-selected tag you turned off is saved as turned down. A tag that simply stayed unselected isn't, so a later
+        "approve" in New tags can still reach that post.</li>
+    <li><strong>Reopen</strong> puts an approved or skipped post back in "To review" with its choices intact.</li>
+    <li>A name typed in the add-tag box that matches an existing tag (ignoring capitals, plurals and a leading "The")
+        becomes that tag. Anything else is a new tag, and it waits in New tags like the model's proposals.</li>
+</ul>
 
 {# ============================================================================ pages #}
 <h2 class="h4" id="pages">The pages, one by one</h2>
@@ -322,6 +403,8 @@ flowchart TD
     <li><strong>Generate suggestions for the ticked posts</strong> asks the model for one post at a time, about 5&ndash;15
         seconds each, and fills in each row as it goes. Use it for a handful of posts. For hundreds, use <code>dtr_suggest</code>.</li>
     <li>A post's title opens its page in casa; the arrow opens it on the site; the pencil opens it in WordPress.</li>
+    <li>A reviewed post shows an "approved" or "skipped" badge, which opens it on the Review page. The chips here show
+        the suggestion as it was made, not your decisions.</li>
 </ul>
 
 <h3 class="h5" id="page-post">A post's page</h3>
@@ -332,6 +415,7 @@ flowchart TD
         without the model.</li>
     <li>"The prompt", "The model's raw answer" and "The text casa reads from this post" show exactly what went in and
         came out, which is the first place to look when a suggestion is odd.</li>
+    <li><strong>Review</strong> (right-hand card): the post's review status, and what approving it would add and remove.</li>
     <li><strong>Answer key</strong> (right-hand form): tick every tag this post should have, add others by name, and
         save. It changes nothing on the site; <code>dtr_eval</code> scores suggestions against these answers.</li>
 </ul>
@@ -414,6 +498,66 @@ flowchart LR
 <p class="small">Turn a rule off rather than deleting it while you're testing; <code>dtr_eval</code> lists every Implies
     rule that fired with how often it was right, worst first.</p>
 
+<h3 class="h5" id="page-newtags"><span class="badge text-bg-secondary me-1">7</span>New tags</h3>
+<ul>
+    <li>Every proposed name that isn't a tag yet, from the model or typed by you, most-proposed first. Names that differ
+        only in capitals, plurals or a leading "The" count as one. Posts that are skipped don't count.</li>
+    <li><strong>Approve</strong> uses the name in the box: change it to rename the tag, or type an existing tag's name to
+        merge into it. <strong>Reject</strong> keeps it off every post. <strong>Undo</strong> sends it back to "To decide".</li>
+    <li>Tick several and use "Approve as named" or "Reject" for the lot. "Proposed for: only one" shows the one-offs.</li>
+    <li>"Planned by rules" lists new tags your Implies rules or districts will create. They need no decision here.</li>
+    <li>The post count opens the Review page with just those posts.</li>
+</ul>
+
+<h3 class="h5" id="page-groups"><span class="badge text-bg-secondary me-1">8</span>Groups</h3>
+<ul>
+    <li><strong>Exactly the same tags:</strong> posts still to review whose tags are identical, largest group first.
+        "No tags" is every untagged post. <strong>Every post with a tag</strong> is wider: all posts with that tag.</li>
+    <li>A group's page lists every suggestion made for its posts: how many it was suggested for, on how many it starts
+        selected, and how many it would be added to now. Suggestions made for only one post are folded away.</li>
+    <li>For each one: <strong>Leave as is</strong>, <strong>Add where suggested</strong>, <strong>Add to every
+        post</strong> (even where it wasn't suggested) or <strong>Reject for all</strong>. "Set every line to" sets them all.</li>
+    <li><strong>Save choices</strong> records them on each post and leaves the posts to review, so the Review page shows
+        them as already decided. <strong>Save and approve all</strong> approves every post as it then shows.</li>
+    <li>Only posts still to review are in a group, so approved posts drop out and groups shrink as you go.</li>
+</ul>
+
+<h3 class="h5" id="page-review"><span class="badge text-bg-secondary me-1">9</span>Review</h3>
+<div class="table-responsive">
+<table class="table table-sm w-auto">
+    <thead><tr><th scope="col">Key</th><th scope="col">Does</th></tr></thead>
+    <tbody>
+        <tr><td><kbd>j</kbd> / <kbd>k</kbd></td><td>Next / previous post. The current row is highlighted and its chips numbered.</td></tr>
+        <tr><td><kbd>1</kbd>&ndash;<kbd>9</kbd></td><td>Select or deselect that chip.</td></tr>
+        <tr><td><kbd>a</kbd></td><td>Approve as shown, then move to the next post.</td></tr>
+        <tr><td><kbd>s</kbd></td><td>Skip (no changes wanted), then move on.</td></tr>
+        <tr><td><kbd>r</kbd></td><td>Regenerate with the model, 5&ndash;15 seconds. Your choices are kept.</td></tr>
+        <tr><td><kbd>/</kbd></td><td>Jump to the add-tag box. <kbd>Enter</kbd> adds the name, <kbd>Esc</kbd> leaves the box.</td></tr>
+    </tbody>
+</table>
+</div>
+<ul>
+    <li><strong>Show</strong> picks the queue: To review (the default), Approved, "Approved, with new suggestions since",
+        Skipped, Not started, Error, Stale or Any. <strong>Order:</strong> fewest tags first (the default, so untagged
+        posts come first), newest or oldest.</li>
+    <li>Click a chip to select or deselect it; click a current tag to mark it for removal (click again to keep it). Nothing
+        is saved until you approve or skip; a row with unsaved changes has a yellow edge, and leaving the page asks first.</li>
+    <li>Each row's buttons: approve, skip, regenerate, reopen (once decided), and open in WordPress.</li>
+    <li><strong>Ticked posts:</strong> approve as shown, skip, regenerate (one at a time, with the model) or re-apply rules.</li>
+    <li>The status column shows the decision, "+2 &minus;1" for what an approved post would add and remove, and badges for
+        new tags waiting in New tags, suggestions that came after you approved, and stale suggestions.</li>
+</ul>
+
+<h3 class="h5" id="page-stats">Stats</h3>
+<ul>
+    <li>From every approved and skipped post: how often you kept each source's suggestions, split by whether they
+        started selected, and how often you kept each Implies rule's. A skipped post counts as keeping nothing.</li>
+    <li>It's the answer key's measure taken on everything you review. A source whose pre-selected tags you keep less than
+        about half the time should start unselected (<code>PRESELECT</code> in <code>tagging/suggest.py</code>, then
+        <code>dtr_suggest --reapply</code>). A rule you mostly turn down is worth turning off on Rules.</li>
+    <li>Figures from fewer than 20 suggestions (5 for a rule) are greyed out: too few to go by.</li>
+</ul>
+
 {# ============================================================================ edge cases #}
 <h2 class="h4" id="edge-cases">Edge cases and problems</h2>
 <dl>
@@ -456,8 +600,26 @@ flowchart LR
         mentioned in the post; an Alias rule gets a rare tag suggested.</dd>
 
     <dt>A suggested tag doesn't exist yet</dt>
-    <dd>New tags (dashed chips) and districts that don't exist yet are created in WordPress only when an approved post
-        first uses them. Nothing creates them today.</dd>
+    <dd>New tags (dashed chips) wait for a decision in New tags; districts that don't exist yet are planned by their
+        rules. Either is created in WordPress only when an approved post first uses it (Phase 5).</dd>
+
+    <dt>A suggestion changed after you approved the post</dt>
+    <dd>Your approval stands, and only what you approved will be written. Anything newly suggested that would start
+        selected is counted as "new since you approved": choose that filter on Review, reopen the post, and approve it again.</dd>
+
+    <dt>You approved a post, then rejected one of its new tags</dt>
+    <dd>Rejecting in New tags wins everywhere: the tag is never added, even to posts where you selected it.</dd>
+
+    <dt>A group's choice and a post's choice disagree</dt>
+    <dd>The latest one wins. A group's choices only reach posts still to review, so an approved post is never changed by a group.</dd>
+
+    <dt>Approve with nothing selected, or Skip?</dt>
+    <dd>Both write nothing for now. Approved still lets a new tag you approve later in New tags reach the post; Skipped
+        means leave the post alone for good.</dd>
+
+    <dt>A post is edited in WordPress after you approved it</dt>
+    <dd>The approval stands. Phase 5 reads each post's tags again just before writing, so tags added in WordPress meanwhile
+        are kept.</dd>
 </dl>
 
 {# ============================================================================ commands #}
@@ -477,8 +639,8 @@ flowchart LR
         <tr><td><a href="#cmd-dtr_find_duplicates"><code>dtr_find_duplicates</code></a></td><td>Finds cleanup candidates</td><td>no</td><td>2</td></tr>
         <tr><td><a href="#cmd-dtr_apply"><code>dtr_apply</code></a></td><td>Applies or undoes the cleanup</td><td>yes, with <code>--commit</code></td><td>3&ndash;4</td></tr>
         <tr><td><a href="#cmd-dtr_districts"><code>dtr_districts</code></a></td><td>Sets up districts and guesses place tags' districts</td><td>no</td><td>5</td></tr>
-        <tr><td><a href="#cmd-dtr_suggest"><code>dtr_suggest</code></a></td><td>Generates or re-applies suggestions</td><td>no</td><td>7</td></tr>
-        <tr><td><a href="#cmd-dtr_eval"><code>dtr_eval</code></a></td><td>Scores suggestions against the answer key</td><td>no</td><td>9</td></tr>
+        <tr><td><a href="#cmd-dtr_suggest"><code>dtr_suggest</code></a></td><td>Generates or re-applies suggestions</td><td>no</td><td>6b</td></tr>
+        <tr><td><a href="#cmd-dtr_eval"><code>dtr_eval</code></a></td><td>Scores suggestions against the answer key</td><td>no</td><td>6d</td></tr>
     </tbody>
 </table>
 </div>
@@ -555,7 +717,7 @@ python manage.py dtr_districts --site {{ key }} --guess --redo</pre>
 <p>Generates suggestions in bulk, or re-applies the rules to them. Writes only to casa. Untagged posts go first, then
     newest first. Each suggestion is saved as it's made, so <kbd>Ctrl</kbd>+<kbd>C</kbd> is safe and running it again
     carries on. It ends with an error if any post failed. Only published posts, unless <code>--any-status</code>.
-    <strong>When:</strong> step 7, after a prompt change, and to retry failures.</p>
+    <strong>When:</strong> step 6b, after a prompt change, and to retry failures. Review decisions are kept.</p>
 <table class="table table-sm"><tbody>
     <tr><td class="text-nowrap"><code>--status untouched</code></td><td>The default: posts with no suggestion yet.</td></tr>
     <tr><td class="text-nowrap"><code>--status stale</code></td><td>Posts whose suggestion needs the model again (post edited or prompt changed). Rule-only staleness is left to <code>--reapply</code>.</td></tr>
@@ -576,7 +738,8 @@ python manage.py dtr_suggest --site {{ key }} --reapply        # after rule chan
 
 <h3 class="h5" id="cmd-dtr_eval"><code>dtr_eval</code></h3>
 <p>Runs the suggester afresh on every answer-key post, as each post was when you marked it, and compares with your
-    answers. Saves nothing. <strong>When:</strong> step 9, after tuning rules, and before changing the model or prompt.</p>
+    answers. Saves nothing. <strong>When:</strong> step 6d, after tuning rules, and before changing the model or prompt.
+    The Stats tab answers the same question from your reviews.</p>
 <ul class="small">
     <li><strong>Pre-selected precision:</strong> of the tags that would start selected, how many you kept. This decides
         how quick review is.</li>
@@ -617,7 +780,8 @@ python manage.py dtr_eval --site {{ key }} --model llama3.1:8b --model qwen2.5:7
 </div>
 <p class="small">Switches in <code>ai_lab_dtraleigh/tagging/suggest.py</code>: <code>PRESELECT</code> (which sources
     start selected), <code>HOLD_MODEL_IMPLIED</code>, <code>SHOW_INFERRED</code>, <code>SHOW_FLAGS</code> and
-    <code>MAX_ANSWER_TOKENS</code>. After changing one, run <code>dtr_suggest --reapply</code>.</p>
+    <code>MAX_ANSWER_TOKENS</code>. After changing one, run <code>dtr_suggest --reapply</code>. The Stats tab shows
+    which sources you keep, to decide <code>PRESELECT</code>.</p>
 <p class="small">The WordPress account (<code>casa-tagger</code>) can only change tags and categories, can sign in only
     with its application password, and can't change post content, which the plugin protects during tag updates.</p>
 
@@ -625,14 +789,20 @@ python manage.py dtr_eval --site {{ key }} --model llama3.1:8b --model qwen2.5:7
 <h2 class="h4" id="glossary">Glossary</h2>
 <dl class="row small">
     <dt class="col-sm-3">Answer key</dt><dd class="col-sm-9">About 30 posts you tagged by hand, used only to score suggestions.</dd>
+    <dt class="col-sm-3">Approved</dt><dd class="col-sm-9">Reviewed, with its selected tags queued for Phase 5 to write to WordPress.</dd>
     <dt class="col-sm-3">Batch</dt><dd class="col-sm-9">One applied (or dry-run, or undo) item in the change log, with every change it made.</dd>
     <dt class="col-sm-3">Dry run</dt><dd class="col-sm-9">Reads WordPress and records what it would send, and sends nothing.</dd>
+    <dt class="col-sm-3">Group</dt><dd class="col-sm-9">Posts still to review that share their tags, decided together on Groups.</dd>
     <dt class="col-sm-3">Held</dt><dd class="col-sm-9">A rule's tag that starts unselected because only the model picked the tag that triggered it.</dd>
+    <dt class="col-sm-3">New tag</dt><dd class="col-sm-9">A proposed tag that doesn't exist in WordPress yet. New tags holds one decision for each, covering every post.</dd>
+    <dt class="col-sm-3">New since you approved</dt><dd class="col-sm-9">A suggestion that arrived after you approved the post, so it isn't added unless you reopen the post.</dd>
     <dt class="col-sm-3">Pre-selected</dt><dd class="col-sm-9">A suggested tag that starts ticked in review.</dd>
     <dt class="col-sm-3">Precision</dt><dd class="col-sm-9">Of the tags pre-selected, the share you'd keep.</dd>
     <dt class="col-sm-3">Recall</dt><dd class="col-sm-9">Of the tags you'd add, the share that was pre-selected.</dd>
     <dt class="col-sm-3">Re-apply</dt><dd class="col-sm-9">Recalculate suggestions with the current rules from the model's saved answers: seconds, no model.</dd>
     <dt class="col-sm-3">Regenerate</dt><dd class="col-sm-9">Ask the model again: seconds a post, hours for the site.</dd>
+    <dt class="col-sm-3">Reopen</dt><dd class="col-sm-9">Put an approved or skipped post back to "To review", keeping its choices.</dd>
+    <dt class="col-sm-3">Skipped</dt><dd class="col-sm-9">Reviewed, with no changes wanted: nothing will be written for it.</dd>
     <dt class="col-sm-3">Stale</dt><dd class="col-sm-9">A suggestion made with an older prompt, older rules, or an older version of the post or its tags.</dd>
     <dt class="col-sm-3">Sync</dt><dd class="col-sm-9">Copy the site's posts, tags and categories into casa. Read-only.</dd>
 </dl>

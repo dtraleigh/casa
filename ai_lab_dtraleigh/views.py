@@ -16,6 +16,7 @@ from django.views.decorators.http import require_POST
 from ai_lab_dtraleigh.models import (
     GoldenPost, MissingCredentials, Site, SuggestedTag, Suggestion, WPCategory, WPPost, WPTag,
 )
+from ai_lab_dtraleigh.tagging.review import review_of
 from ai_lab_dtraleigh.tagging.suggest import Engine, stale_reasons
 from ai_lab_dtraleigh.tools import TOOLS
 from ai_lab_dtraleigh.wordpress.client import WordPressError
@@ -90,14 +91,17 @@ def _int_param(request, name):
         return None
 
 
-@staff_required
-def posts_view(request):
-    site, _ = current_site(request)
-    if site is None:
-        return _render(request, 'ai_lab_dtraleigh/tags/posts.html', {'no_site': True})
+def stale_q(engine):
+    """The same checks as stale_reasons, as a filter on current suggestions, except "tags changed", which
+    "Re-apply rules" handles."""
+    return (~Q(rules_hash=engine.rules_hash) | ~Q(content_hash=OuterRef('content_hash'))
+            | (Q(status=Suggestion.SUGGESTED) & (~Q(prompt_hash=engine.prompt_hash)
+                                                  | ~Q(prompt_version=engine.prompt_version))))
 
-    site_posts = WPPost.objects.filter(site=site)
-    posts = site_posts
+
+def filter_posts(request, site):
+    """The filters the Posts and Review pages share: (posts, filters, the tag filtered on or None)."""
+    posts = WPPost.objects.filter(site=site)
     filters = {
         'status': request.GET.get('status', ''),
         'category': _int_param(request, 'category'),
@@ -105,7 +109,6 @@ def posts_view(request):
         'tag': request.GET.get('tag', '').strip(),
         'untagged': request.GET.get('untagged') == '1',
         'q': request.GET.get('q', '').strip(),
-        'suggestion': request.GET.get('suggestion', ''),
         'golden': request.GET.get('golden') == '1',
     }
     if filters['status'] in dict(WPPost.STATUS_CHOICES):
@@ -125,6 +128,32 @@ def posts_view(request):
         posts = posts.filter(tags__isnull=True)
     if filters['q']:
         posts = posts.filter(title__icontains=filters['q'])
+    if filters['golden']:
+        posts = posts.filter(golden__isnull=False)
+    return posts, filters, tag
+
+
+def filter_choices(site):
+    """What the shared filters offer: statuses with counts, categories, years and every tag name."""
+    site_posts = WPPost.objects.filter(site=site)
+    status_counts = dict(site_posts.values_list('status').annotate(n=Count('id')).order_by())
+    return {
+        'statuses': [(value, label, status_counts.get(value, 0)) for value, label in WPPost.STATUS_CHOICES],
+        'categories': WPCategory.objects.filter(site=site).order_by('name'),
+        'years': [d.year for d in site_posts.datetimes('date_gmt', 'year', order='DESC')],
+        'all_tags': WPTag.objects.filter(site=site).order_by('name').values_list('name', flat=True),
+    }
+
+
+@staff_required
+def posts_view(request):
+    site, _ = current_site(request)
+    if site is None:
+        return _render(request, 'ai_lab_dtraleigh/tags/posts.html', {'no_site': True})
+
+    site_posts = WPPost.objects.filter(site=site)
+    posts, filters, tag = filter_posts(request, site)
+    filters['suggestion'] = request.GET.get('suggestion', '')
     engine = Engine(site)
     request.dtr_engine = engine     # the tabs' "out of date" banner reuses it
     current = Suggestion.objects.filter(post=OuterRef('pk'), is_current=True)
@@ -133,17 +162,11 @@ def posts_view(request):
     elif filters['suggestion'] in (Suggestion.SUGGESTED, Suggestion.ERROR):
         posts = posts.filter(Exists(current.filter(status=filters['suggestion'])))
     elif filters['suggestion'] == 'stale':
-        # The same checks as stale_reasons, except "tags changed", which "Re-apply rules" handles.
-        posts = posts.filter(Exists(current.filter(
-            ~Q(rules_hash=engine.rules_hash) | ~Q(content_hash=OuterRef('content_hash'))
-            | (Q(status=Suggestion.SUGGESTED) & (~Q(prompt_hash=engine.prompt_hash)
-                                                  | ~Q(prompt_version=engine.prompt_version))))))
+        posts = posts.filter(Exists(current.filter(stale_q(engine))))
     else:
         filters['suggestion'] = ''
-    if filters['golden']:
-        posts = posts.filter(golden__isnull=False)
 
-    posts = posts.select_related('site', 'golden').prefetch_related(
+    posts = posts.select_related('site', 'golden', 'review').prefetch_related(
         Prefetch('tags', queryset=WPTag.objects.order_by('name')),
         Prefetch('categories', queryset=WPCategory.objects.order_by('name')),
         Prefetch('suggestions', queryset=Suggestion.objects.filter(is_current=True).prefetch_related('tags'),
@@ -157,8 +180,8 @@ def posts_view(request):
                       if post.suggestion else [])
         post.suggested = ([t for t in post.suggestion.tags.all() if t.kind == SuggestedTag.ADD]
                           if post.suggestion else [])
+        post.decision = review_of(post)
 
-    status_counts = dict(site_posts.values_list('status').annotate(n=Count('id')).order_by())
     return _render(request, 'ai_lab_dtraleigh/tags/posts.html', {
         'page': page,
         'rows': rows,
@@ -170,10 +193,7 @@ def posts_view(request):
         'filtered': any(filters.values()),
         'total_posts': site_posts.count(),
         'untagged_published': site_posts.filter(status='publish', tags__isnull=True).count(),
-        'statuses': [(value, label, status_counts.get(value, 0)) for value, label in WPPost.STATUS_CHOICES],
-        'categories': WPCategory.objects.filter(site=site).order_by('name'),
-        'years': [d.year for d in site_posts.datetimes('date_gmt', 'year', order='DESC')],
-        'all_tags': WPTag.objects.filter(site=site).order_by('name').values_list('name', flat=True),
+        **filter_choices(site),
     })
 
 

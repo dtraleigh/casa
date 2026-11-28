@@ -27,8 +27,7 @@
     <span><strong class="text-body">Step {{ nav.current.step }}:</strong> {{ nav.current.text }}</span>
     <span class="ms-auto text-nowrap">
         {% if nav.previous %}<a href="{{ nav.previous.url }}">&larr; {{ nav.previous.label }}</a> &middot;{% endif %}
-        {% if nav.next %}<a href="{{ nav.next.url }}">Next: {{ nav.next.label }} &rarr;</a> &middot;
-        {% elif nav.current.name == 'rules' %}<a href="{% url 'ai_lab_dtraleigh:posts' %}">Next: generate suggestions on Posts &rarr;</a> &middot;{% endif %}
+        {% if nav.next %}<a href="{{ nav.next.url }}">Next: {{ nav.next.label }} &rarr;</a> &middot;{% endif %}
         <a href="{% url 'ai_lab_dtraleigh:guide' %}#happy-path">The whole workflow</a>
     </span>
 </div>
