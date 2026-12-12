@@ -1,6 +1,6 @@
 # DTRaleigh AI Tools — Planning Doc
 
-**Status:** Revision 13 (2026-12-11).
+**Status:** Revision 14 (2026-12-12).
 - **Phase 0 is done** on dev and live: the plugin, the `casa-tagger` account and the application passwords are set up.
 - **Phase 1 is done**, deployed to emo-server on 2026-11-24:
   - `dtr_wp_check` passes on dev and live;
@@ -41,6 +41,7 @@
 - **Cleanup no longer proposes capitalization renames** (2026-12-06, your decision). WordPress treats "hotels" and "Hotels" as one tag at one address, and the theme shows tag names in capitals, so case alone isn't worth a rename. A merge's final name now starts as the kept tag's own name. Migration 0007 removes the capitalization proposals still waiting for a decision; approved, applied and dismissed ones stay. See "Deciding" under Phase 2.
 - **Approving everything at once (2026-12-11):** a new command, `dtr_approve`, approves every post still to review in one go, as shown or with `--where-suggested` ("Add where suggested" on every line of every group). It only counts unless `--commit`, and writes only to casa. See "As built" under Phase 5.
 - **Phase 6 is deferred** (2026-12-11, your decision): the Tag Enrichment flow already covers unpublished posts. The project closes here for now.
+- **Recent Sync (2026-12-12, after the merge to main):** the Posts page's "Sync now" button is now "Full Sync" and works as before: it checks every post, refreshes the tag and category lists and drops deleted posts. A new "Recent Sync" button, and `dtr_sync --recent [DAYS]`, asks WordPress only for posts modified in the last 30 days (`modified_after`) and fetches the ones that differ from casa's copy, usually in one or two requests. It skips the tag and category lists, apart from new tags those posts use, and can't notice deleted posts, so a Full Sync now and then is still worth doing. No migration.
 - Revision 2 added your first answers: duplicates are merged before enrichment, districts follow the Downtown Raleigh Alliance (DRA), WordPress gets a custom role plugin, modified dates may change, suggestions may run overnight, and dtraleigh.com is the only site.
 - Revision 3: district tags are named "… District", a post can have several districts, redirects are dropped, and the role of categories is under discussion.
 - Revision 4: all questions are answered.
@@ -56,6 +57,7 @@
 - Revision 11 (2026-11-27): Phase 4 is built: the New tags inbox, group review, the keyboard Review table and the Stats page.
 - Revision 12 (2026-12-06): Phase 4 is deployed, and Phase 5 is built: the Apply tags tab, per-post undo, stopping a run, and restoring from a snapshot. Cleanup no longer proposes capitalization renames.
 - Revision 13 (2026-12-11): `dtr_approve` approves every post still to review at once. Phase 6 is deferred, and the project closes here for now.
+- Revision 14 (2026-12-12): "Sync now" becomes "Full Sync", and a "Recent Sync" button (`dtr_sync --recent`) reads only posts modified in the last 30 days.
 
 **Where:** casa, in a new Django app `ai_lab_dtraleigh` mounted at `/dtraleigh/`
 **First tool:** Tag Enrichment for dtraleigh.com (WordPress)
@@ -1213,7 +1215,7 @@ A new tab, **10 Apply tags**, after Review. The Change log (step 4) holds its ba
    2. `python manage.py migrate ai_lab_dtraleigh --database=ai_lab`;
    3. `python manage.py showmigrations ai_lab_dtraleigh --database=ai_lab` should show `[X] 0006_apply_tags` and `[X] 0007_drop_capitalization_proposals`;
    4. `sudo systemctl restart gunicorn-casa`.
-2. **Run the tests:** `python manage.py test ai_lab_dtraleigh --keepdb`. Expect 200 tests, all OK.
+2. **Run the tests:** `python manage.py test ai_lab_dtraleigh --keepdb`. Expect 207 tests, all OK (200 before Recent Sync was added).
 3. Writes stay off until the dev stage below.
 
 ### Phase 5 sign-off checklist
@@ -1268,7 +1270,7 @@ The tests replace WordPress and Ollama with mocks. Every `TestCase` declares `da
 | Test class | What it checks |
 |---|---|
 | `WordPressClientTests` | HTTPS-only; the auth header is sent; the password is never logged; the kill switch and dry-run block every write method; retries and backoff; handling of WordPress's "tag already exists" error (`term_exists`) |
-| `SyncTests` | paging; incremental sync; posts deleted in WordPress |
+| `SyncTests` | paging; incremental sync; posts deleted in WordPress; recent sync (only recently modified posts, new tags they use, falls back to a full first sync; `dtr_sync --recent`) |
 | `DuplicateFinderTests` | normalization (case, punctuation, "The", plurals, abbreviations); street-number differences are not flagged; dismissed groups stay dismissed |
 | `MergeTests` | the merge plan (rename, move posts, delete, alias); changes made in WordPress meanwhile are kept; undo restores the tags, slugs and post assignments; turning a category into a tag leaves every post with at least one category |
 | `RuleEngineTests` | aliases; Implies rules, including chains; blocklist; group limits; rules hash and stale detection |

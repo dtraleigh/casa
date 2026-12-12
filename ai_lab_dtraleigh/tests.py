@@ -39,7 +39,8 @@ from ai_lab_dtraleigh.wordpress.client import (
     MAX_RETRIES, PROBE_ID, WordPressClient, WordPressError,
 )
 from ai_lab_dtraleigh.wordpress.sync import (
-    POST_FIELDS, SNAPSHOT_FORMAT, content_hash, fetch_snapshot, sync_site, verify_cache,
+    POST_FIELDS, RECENT_DAYS, SNAPSHOT_FORMAT, SWEEP_FIELDS, content_hash, fetch_snapshot, sync_site,
+    verify_cache,
 )
 
 DBS = {'default', 'ai_lab'}
@@ -171,6 +172,8 @@ class FakeWordPress:
                     items = [i for i in items if int(params[taxonomy]) in i[taxonomy]]
             if 'search' in params:
                 items = [i for i in items if params['search'] in i['content']['raw']]
+            if params.get('modified_after'):
+                items = [i for i in items if (i['modified_gmt'] or '') > params['modified_after']]
         return self._page(items, params)
 
     def _create(self, kind, body):
@@ -560,6 +563,91 @@ class SyncTests(TestCase):
         self.assertTrue(stats.full)
         self.assertEqual((stats.posts_fetched, stats.posts_created, stats.posts_updated), (251, 0, 0))
 
+    @staticmethod
+    def days_ago(days):
+        return (timezone.now() - timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%S')
+
+    def test_recent_sync_reads_only_recently_modified_posts(self):
+        self.sync()
+        self.wp.requests.clear()
+        self.wp.add_post(5, title='Post 5 edited', tags=[1, 2], modified=self.days_ago(2))
+        self.wp.add_post(300, title='Brand new', tags=[3], modified=self.days_ago(1))
+        self.wp.add_post(6, title='Post 6 edited long ago', modified=self.days_ago(60))
+        self.wp.add_tag(121, 'Not used by a recent post')
+        del self.wp.posts[10]
+
+        stats = self.sync(recent_days=30)
+        self.assertFalse(stats.full)
+        self.assertEqual(stats.recent_days, 30)
+        self.assertEqual((stats.posts_checked, stats.posts_created, stats.posts_updated), (2, 1, 1))
+        self.assertEqual(stats.requests, 2)
+        self.assertIn('Recent sync (posts modified in the last 30 days): 2 found, 1 new, 1 changed.',
+                      stats.summary())
+        paths = [(path, p.get('_fields')) for m, path, p in self.wp.requests]
+        self.assertEqual(paths, [('/wp/v2/posts', SWEEP_FIELDS), ('/wp/v2/posts', POST_FIELDS)])
+        self.assertIn('modified_after', self.wp.requests[0][2])
+        self.assertEqual(self.wp.requests[1][2]['include'], '5,300')
+
+        self.assertEqual(WPPost.objects.get(site=self.site, wp_id=5).title, 'Post 5 edited')
+        self.assertEqual(WPPost.objects.get(site=self.site, wp_id=300).title, 'Brand new')
+        self.assertEqual(WPPost.objects.get(site=self.site, wp_id=6).title, 'Post 6')    # outside the window
+        self.assertTrue(WPPost.objects.filter(site=self.site, wp_id=10).exists())        # only a full sync removes
+        self.assertFalse(WPTag.objects.filter(site=self.site, wp_id=121).exists())       # nor the tag list
+
+        stats = self.sync()
+        self.assertEqual((stats.posts_deleted, stats.posts_updated), (1, 1))
+        self.assertTrue(WPTag.objects.filter(site=self.site, wp_id=121).exists())
+
+    def test_recent_sync_fetches_new_tags_its_posts_use(self):
+        self.sync()
+        self.wp.add_tag(202, 'Brand new tag')
+        self.wp.add_post(301, tags=[202, 1], modified=self.days_ago(1))
+        self.sync(recent_days=30)
+        post = WPPost.objects.get(site=self.site, wp_id=301)
+        self.assertEqual(sorted(post.tags.values_list('name', flat=True)), ['Brand new tag', 'Tag 1'])
+
+    def test_recent_sync_with_nothing_recent(self):
+        self.sync()
+        self.site.refresh_from_db()
+        before = self.site.last_synced_at
+        stats = self.sync(recent_days=30)
+        self.assertEqual((stats.posts_checked, stats.posts_fetched, stats.requests), (0, 0, 1))
+        self.assertEqual(stats.posts_total, 251)
+        self.site.refresh_from_db()
+        self.assertGreater(self.site.last_synced_at, before)
+
+    def test_first_sync_reads_everything_even_when_asked_for_recent(self):
+        stats = self.sync(recent_days=30)
+        self.assertTrue(stats.full)
+        self.assertIsNone(stats.recent_days)
+        self.assertEqual(stats.posts_total, 251)
+        self.assertEqual(WPTag.objects.filter(site=self.site).count(), 121)
+
+    def test_full_and_recent_together_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.sync(full=True, recent_days=30)
+
+    def test_command_recent_option(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        self.sync()
+
+        def run(*args):
+            out = io.StringIO()
+            with mock.patch('ai_lab_dtraleigh.management.commands.dtr_sync.get_client', return_value=self.client_):
+                call_command('dtr_sync', '--site', 'dev', *args, stdout=out)
+            return out.getvalue()
+
+        self.wp.add_post(302, title='Last week', modified=self.days_ago(7))
+        self.wp.add_post(303, title='Last month', modified=self.days_ago(20))
+        self.assertIn(f'posts modified in the last {RECENT_DAYS} days): 2 found, 2 new', run('--recent'))
+        self.wp.add_post(304, title='Yesterday', modified=self.days_ago(1))
+        self.assertIn('posts modified in the last 3 days): 1 found, 1 new', run('--recent', '3'))
+        with self.assertRaisesMessage(CommandError, 'at least 1 day'):
+            run('--recent', '0')
+        with self.assertRaises(CommandError):
+            run('--recent', '--full')
+
     def test_tag_created_during_sync_is_fetched(self):
         self.wp.add_tag(201, 'Late tag')
         self.wp.hidden_tags = {201}
@@ -841,6 +929,23 @@ class ViewTests(TestCase):
         sync.assert_called_once_with(self.dev)
         self.assertRedirects(response, '/dtraleigh/tags/?q=x')
         self.assertContains(response, 'Sync: 3 posts.')
+
+    def test_full_and_recent_sync_buttons(self):
+        page = self.client.get(reverse('ai_lab_dtraleigh:posts')).content.decode()
+        self.assertIn('name="mode" value="recent"', page)
+        self.assertIn('Recent Sync', page)
+        self.assertIn('name="mode" value="full"', page)
+        self.assertIn('Full Sync', page)
+        self.assertNotIn('Sync now', page)
+
+        stats = mock.Mock(summary=mock.Mock(return_value='Recent sync: 2 found.'))
+        with mock.patch('ai_lab_dtraleigh.views.sync_site', return_value=stats) as sync:
+            response = self.client.post(reverse('ai_lab_dtraleigh:sync'), {'mode': 'recent'}, follow=True)
+        sync.assert_called_once_with(self.dev, recent_days=RECENT_DAYS)
+        self.assertContains(response, 'Recent sync: 2 found.')
+        with mock.patch('ai_lab_dtraleigh.views.sync_site', return_value=stats) as sync:
+            self.client.post(reverse('ai_lab_dtraleigh:sync'), {'mode': 'full'})
+        sync.assert_called_once_with(self.dev)
 
     def test_sync_errors_are_shown(self):
         error = WordPressError('You are not currently logged in.', status=401, code='rest_not_logged_in',

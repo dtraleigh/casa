@@ -2,13 +2,14 @@
 
     python manage.py dtr_sync --site live            # only new and changed posts after the first run
     python manage.py dtr_sync --site live --full     # refetch every post
+    python manage.py dtr_sync --site live --recent   # only posts modified in the last 30 days (Recent Sync)
     python manage.py dtr_sync --site live --verify   # then compare casa's counts with WordPress's
 """
 from django.core.management.base import BaseCommand, CommandError
 
 from ai_lab_dtraleigh.management.commands._site import add_site_argument, get_client, get_site
 from ai_lab_dtraleigh.wordpress.client import WordPressError
-from ai_lab_dtraleigh.wordpress.sync import sync_site, verify_cache
+from ai_lab_dtraleigh.wordpress.sync import RECENT_DAYS, sync_site, verify_cache
 
 
 class Command(BaseCommand):
@@ -16,16 +17,22 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         add_site_argument(parser)
-        parser.add_argument('--full', action='store_true', help='Refetch every post, not only changed ones.')
+        kind = parser.add_mutually_exclusive_group()
+        kind.add_argument('--full', action='store_true', help='Refetch every post, not only changed ones.')
+        kind.add_argument('--recent', type=int, nargs='?', const=RECENT_DAYS, metavar='DAYS',
+                          help=f'Only posts modified in the last DAYS days (default {RECENT_DAYS}). Quicker, but '
+                               "doesn't refresh tags and categories or notice deleted posts.")
         parser.add_argument('--verify', action='store_true',
                             help="Afterwards, compare casa's counts with WordPress's own.")
 
     def handle(self, *args, **options):
         site = get_site(options['site'])
+        if options['recent'] is not None and options['recent'] < 1:
+            raise CommandError('--recent needs at least 1 day.')
         client = get_client(site)
         self.stdout.write(f'Syncing {site.name}...')
         try:
-            stats = sync_site(site, full=options['full'], client=client)
+            stats = sync_site(site, full=options['full'], recent_days=options['recent'], client=client)
             self.stdout.write(self.style.SUCCESS(stats.summary()))
             if options['verify']:
                 self._verify(site, client)

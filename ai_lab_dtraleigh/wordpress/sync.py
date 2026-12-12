@@ -6,13 +6,21 @@ posts that are new or changed. Listing every ID also shows which posts were
 deleted or trashed in WordPress.
 
 Tags and categories are fetched whole every time: about 8 small requests.
+
+A recent sync (the Posts page's Recent Sync button, or dtr_sync --recent) lists
+only the posts WordPress says were modified in the last RECENT_DAYS days, then
+fetches the ones that differ from casa's copy: usually one or two requests in
+all. It skips the tag and category lists, fetching only the ones those posts use
+that casa hasn't seen, and it can't notice deleted posts. A full sync does both.
+(The Posts page's Full Sync button is the sync described in the first paragraph;
+dtr_sync --full refetches every post.)
 """
 import hashlib
 import html
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 
 from django.conf import settings
@@ -29,6 +37,7 @@ POST_FIELDS = 'id,title.raw,status,date_gmt,modified_gmt,link,categories,tags,co
 SWEEP_FIELDS = 'id,modified_gmt'
 SNAPSHOT_POST_FIELDS = 'id,title.raw,status,modified_gmt,categories,tags'
 SNAPSHOT_FORMAT = 'casa-dtraleigh-snapshot/1'
+RECENT_DAYS = 30            # how far back a recent sync looks
 SNAPSHOT_DIR = Path(settings.BASE_DIR) / 'dtraleigh_snapshots'      # where dtr_snapshot saves, by default
 POST_UPDATE_FIELDS = [
     'title', 'status', 'date_gmt', 'modified_gmt', 'link',
@@ -47,8 +56,10 @@ class TermStats:
 @dataclass
 class SyncStats:
     full: bool
+    recent_days: int | None = None
     tags: TermStats = field(default_factory=TermStats)
     categories: TermStats = field(default_factory=TermStats)
+    posts_checked: int = 0      # a recent sync: posts WordPress listed as recently modified
     posts_fetched: int = 0
     posts_created: int = 0
     posts_updated: int = 0
@@ -58,6 +69,12 @@ class SyncStats:
     seconds: float = 0.0
 
     def summary(self):
+        if self.recent_days:
+            return (
+                f'Recent sync (posts modified in the last {self.recent_days} days): {self.posts_checked} found, '
+                f'{self.posts_created} new, {self.posts_updated} changed. '
+                f'{self.requests} requests in {self.seconds:.0f}s.'
+            )
         kind = 'Full sync' if self.full else 'Sync'
         return (
             f'{kind}: {self.posts_total} posts ({self.posts_created} new, {self.posts_updated} changed, '
@@ -203,16 +220,29 @@ class _PostWriter:
         self.stats.posts_created += len(to_create)
 
 
-def sync_site(site, *, full=False, client=None):
-    """Bring the cache for one site up to date. Returns SyncStats."""
+def sync_site(site, *, full=False, recent_days=None, client=None):
+    """Bring the cache for one site up to date. Returns SyncStats.
+
+    recent_days: only look at posts modified in that many days (see the module
+    docstring). Ignored on a site's first sync, which reads everything.
+    """
+    if full and recent_days:
+        raise ValueError('A sync is either full or recent, not both.')
     client = client or WordPressClient.for_site(site)
     started, requests_before = time.monotonic(), client.request_count
-    full = full or not WPPost.objects.filter(site=site).exists()
-    stats = SyncStats(full=full)
+    first = not WPPost.objects.filter(site=site).exists()
+    full = full or first
+    recent_days = None if first else recent_days
+    stats = SyncStats(full=full, recent_days=recent_days)
 
-    stats.tags, tag_map = _save_terms(site, WPTag, client.list_terms('tags'), delete_missing=True)
-    stats.categories, category_map = _save_terms(
-        site, WPCategory, client.list_terms('categories'), delete_missing=True)
+    if recent_days:
+        tag_map = dict(WPTag.objects.filter(site=site).values_list('wp_id', 'pk'))
+        category_map = dict(WPCategory.objects.filter(site=site).values_list('wp_id', 'pk'))
+        stats.tags.total, stats.categories.total = len(tag_map), len(category_map)
+    else:
+        stats.tags, tag_map = _save_terms(site, WPTag, client.list_terms('tags'), delete_missing=True)
+        stats.categories, category_map = _save_terms(
+            site, WPCategory, client.list_terms('categories'), delete_missing=True)
     writer = _PostWriter(site, client, tag_map, category_map, stats)
 
     if full:
@@ -221,10 +251,17 @@ def sync_site(site, *, full=False, client=None):
             writer.save(page)
             seen.update(item['id'] for item in page)
     else:
+        filters = {}
+        if recent_days:
+            # WordPress compares this with each post's modified time in the site's own
+            # time zone, so the window can be a few hours off. That doesn't matter here.
+            since = timezone.now() - timedelta(days=recent_days)
+            filters['modified_after'] = since.strftime('%Y-%m-%dT%H:%M:%S')
         remote = {}
-        for page in client.iter_post_pages(SWEEP_FIELDS):
+        for page in client.iter_post_pages(SWEEP_FIELDS, filters=filters):
             for item in page:
                 remote[item['id']] = parse_gmt(item.get('modified_gmt'))
+        stats.posts_checked = len(remote)
         local = dict(WPPost.objects.filter(site=site).values_list('wp_id', 'modified_gmt'))
         changed = [wp_id for wp_id, modified in remote.items() if local.get(wp_id) != modified]
         for batch in _chunks(sorted(changed)):
@@ -234,8 +271,10 @@ def sync_site(site, *, full=False, client=None):
 
     # A post missing from the listing is usually deleted or trashed. Ask for it by
     # ID before removing it, because a post deleted while the listing was being
-    # paged shifts the pages and can hide a different post.
-    missing = set(WPPost.objects.filter(site=site).values_list('wp_id', flat=True)) - seen
+    # paged shifts the pages and can hide a different post. A recent sync lists
+    # only some posts, so it can't tell.
+    missing = set() if recent_days else (
+        set(WPPost.objects.filter(site=site).values_list('wp_id', flat=True)) - seen)
     for batch in _chunks(sorted(missing)):
         for page in client.iter_post_pages(POST_FIELDS, include=batch):
             writer.save(page)

@@ -20,7 +20,7 @@ from ai_lab_dtraleigh.tagging.review import review_of
 from ai_lab_dtraleigh.tagging.suggest import Engine, stale_reasons
 from ai_lab_dtraleigh.tools import TOOLS
 from ai_lab_dtraleigh.wordpress.client import WordPressError
-from ai_lab_dtraleigh.wordpress.sync import sync_site
+from ai_lab_dtraleigh.wordpress.sync import RECENT_DAYS, sync_site
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +193,7 @@ def posts_view(request):
         'filtered': any(filters.values()),
         'total_posts': site_posts.count(),
         'untagged_published': site_posts.filter(status='publish', tags__isnull=True).count(),
+        'recent_days': RECENT_DAYS,
         **filter_choices(site),
     })
 
@@ -206,7 +207,10 @@ def sync_view(request):
         messages.error(request, 'No sites are set up. Run migrate.')
         return redirect(back)
     try:
-        stats = sync_site(site)
+        if request.POST.get('mode') == 'recent':
+            stats = sync_site(site, recent_days=RECENT_DAYS)
+        else:
+            stats = sync_site(site)
     except MissingCredentials as exc:
         messages.error(request, str(exc))
     except (WordPressError, requests.RequestException) as exc:

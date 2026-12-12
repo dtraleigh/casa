@@ -178,9 +178,10 @@ flowchart TD
 
 <div class="vstack gap-2">
 <div class="card step-card"><div class="card-body py-2">
-    <strong>1. Sync</strong> (<a href="{% url 'ai_lab_dtraleigh:posts' %}">Posts</a>). Click "Sync now", or run
+    <strong>1. Sync</strong> (<a href="{% url 'ai_lab_dtraleigh:posts' %}">Posts</a>). Click "Full Sync", or run
     <code>python manage.py dtr_sync --site {{ key }}</code>. The first sync reads every post; later ones only read new and
-    changed posts. Sync again whenever posts have been edited in WordPress.
+    changed posts. Sync again whenever posts have been edited in WordPress: "Recent Sync" is enough for posts written or
+    edited in the last 30 days.
 </div></div>
 <div class="card step-card"><div class="card-body py-2">
     <strong>2. Decide the cleanup</strong> (<a href="{% url 'ai_lab_dtraleigh:cleanup' %}">Cleanup</a>). Click
@@ -445,8 +446,14 @@ flowchart TD
 <h3 class="h5" id="page-posts"><span class="badge text-bg-secondary me-1">1</span>Posts</h3>
 <p>Every post in casa's copy of the site, 50 to a page, with its categories, tags and suggestion.</p>
 <ul>
-    <li><strong>Sync now</strong> reads new and changed posts from WordPress. It's read-only. The first sync of a site
-        reads everything and takes a minute or more, so <code>dtr_sync</code> on the server is better for that one.</li>
+    <li><strong>Recent Sync</strong> reads the posts added or edited in WordPress in the last 30 days, usually in a few
+        seconds. It doesn't refresh the tag and category lists (apart from new tags those posts use) or notice deleted
+        posts. Use it day to day, after writing or editing a post.</li>
+    <li><strong>Full Sync</strong> checks every post and reads the new and changed ones, refreshes the tag and category
+        lists, and drops posts deleted in WordPress. It takes longer. Use it now and then, and after changing tags in
+        WordPress itself.</li>
+    <li>Both are read-only. The first sync of a site reads everything, whichever you click, and takes a minute or more,
+        so <code>dtr_sync</code> on the server is better for that one.</li>
     <li><strong>Filters:</strong> title, status, category, year, "Has tag", suggestion state (not started, suggested,
         stale, error), "Untagged only" and "Answer key only". Clicking a tag chip filters by that tag.</li>
     <li><strong>Generate suggestions for the ticked posts</strong> asks the model for one post at a time, about 5&ndash;15
@@ -748,9 +755,11 @@ python manage.py dtr_wp_check --site dev --write-test</pre>
     Edited posts then show as stale.</p>
 <table class="table table-sm"><tbody>
     <tr><td class="text-nowrap"><code>--full</code></td><td>Reads every post again, not only changed ones.</td></tr>
+    <tr><td class="text-nowrap"><code>--recent [DAYS]</code></td><td>Only posts modified in the last DAYS days (30 if left out), like the Recent Sync button. Quicker, but doesn't refresh the tag and category lists or notice deleted posts.</td></tr>
     <tr><td class="text-nowrap"><code>--verify</code></td><td>Afterwards, compares casa's counts with WordPress's own.</td></tr>
 </tbody></table>
 <pre class="cmd">python manage.py dtr_sync --site {{ key }}
+python manage.py dtr_sync --site {{ key }} --recent
 python manage.py dtr_sync --site {{ key }} --full --verify</pre>
 
 <h3 class="h5" id="cmd-dtr_snapshot"><code>dtr_snapshot</code></h3>

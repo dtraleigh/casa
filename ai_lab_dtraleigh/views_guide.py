@@ -36,7 +36,7 @@ def _progress(site):
                            f'{n_posts} posts in casa, last synced {ago.days} day(s) ago.'
                            + (' Sync again before cleaning up or suggesting.' if old else '')))
     else:
-        steps.append(_step(1, 'Sync', 'posts', TODO, 'Never synced. Click "Sync now" on Posts, or run dtr_sync.'))
+        steps.append(_step(1, 'Sync', 'posts', TODO, 'Never synced. Click "Full Sync" on Posts, or run dtr_sync.'))
 
     merges = dict(TagMerge.objects.filter(site=site).values_list('status').annotate(n=Count('id')).order_by())
     conversions = dict(CategoryConversion.objects.filter(site=site).values_list('status')

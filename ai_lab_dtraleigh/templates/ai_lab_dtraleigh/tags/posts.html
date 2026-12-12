@@ -33,9 +33,13 @@
         <span class="small text-body-secondary">
             {% if site.last_synced_at %}Synced {{ site.last_synced_at|timesince }} ago{% else %}Never synced{% endif %}
         </span>
-        <button type="submit" class="btn btn-sm btn-outline-primary"
-                title="Read new and changed posts from {{ site.name }}. Writes nothing to WordPress. A post edited in WordPress since its suggestion was made then shows as stale.">
-            <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Sync now
+        <button type="submit" name="mode" value="recent" class="btn btn-sm btn-outline-primary"
+                title="Read the posts added or edited in {{ site.name }} in the last {{ recent_days }} days. Quick. It doesn't refresh the tag list or notice deleted posts; Full Sync does. Writes nothing to WordPress.">
+            <i class="bi bi-clock-history me-1" aria-hidden="true"></i>Recent Sync
+        </button>
+        <button type="submit" name="mode" value="full" class="btn btn-sm btn-outline-secondary"
+                title="Check every post in {{ site.name }} and read the new and changed ones, refresh the tags and categories, and drop posts deleted in WordPress. Takes longer. Writes nothing to WordPress.">
+            <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Full Sync
         </button>
     </form>
 </div>
@@ -44,7 +48,7 @@
     <div class="alert alert-secondary">
         Nothing from {{ site.name }} is in casa yet. The first sync reads every post and takes about a minute,
         so it's best run from the server: <code>python manage.py dtr_sync --site {{ site.key }}</code>.
-        The Sync now button also works.
+        The Full Sync button also works.
     </div>
 {% else %}
 
