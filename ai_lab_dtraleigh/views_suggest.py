@@ -15,9 +15,10 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from ai_lab_dtraleigh.models import (
-    GoldenPost, GroupGuess, Suggestion, SuggestedTag, TagGroupMember, TagRule, WPPost, WPTag,
+    GoldenPost, GroupGuess, Review, Suggestion, SuggestedTag, TagGroupMember, TagRule, WPPost, WPTag,
 )
 from ai_lab_dtraleigh.tagging import districts as district_tools
+from ai_lab_dtraleigh.tagging import enrich
 from ai_lab_dtraleigh.tagging import review as review_tools
 from ai_lab_dtraleigh.tagging.candidates import PostText
 from ai_lab_dtraleigh.tagging.rules import RuleSet
@@ -327,9 +328,12 @@ def post_view(request, post_id):
     if golden:
         extra = ([names.get(i, str(i)) for i in sorted(checked - offered)]
                  + [n for n in golden.new_tag_names if n.casefold() not in suggested_new])
+    row = review_tools.row_for(post, engine, review_tools.Inbox(post.site, engine.rules))
     return _render(request, 'ai_lab_dtraleigh/tags/post.html', {
         'post': post,
-        'row': review_tools.row_for(post, engine, review_tools.Inbox(post.site, engine.rules)),
+        'row': row,
+        'ready_to_apply': row.status == Review.APPROVED and enrich.plan_for(row).ready,
+        'applied_change': enrich.applied_change(post) if row.status == Review.APPLIED else None,
         'tags': tags,
         'flags': flags,
         'suggestion': suggestion,

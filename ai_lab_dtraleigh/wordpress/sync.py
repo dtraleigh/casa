@@ -13,7 +13,9 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone as dt_timezone
+from pathlib import Path
 
+from django.conf import settings
 from django.db import router, transaction
 from django.utils import timezone
 
@@ -27,6 +29,7 @@ POST_FIELDS = 'id,title.raw,status,date_gmt,modified_gmt,link,categories,tags,co
 SWEEP_FIELDS = 'id,modified_gmt'
 SNAPSHOT_POST_FIELDS = 'id,title.raw,status,modified_gmt,categories,tags'
 SNAPSHOT_FORMAT = 'casa-dtraleigh-snapshot/1'
+SNAPSHOT_DIR = Path(settings.BASE_DIR) / 'dtraleigh_snapshots'      # where dtr_snapshot saves, by default
 POST_UPDATE_FIELDS = [
     'title', 'status', 'date_gmt', 'modified_gmt', 'link',
     'content_raw', 'content_text', 'content_hash', 'synced_at',
@@ -274,6 +277,18 @@ def verify_cache(site, client=None):
     rows.append(('Published posts with no tags', client.count('/wp/v2/posts', untagged_params),
                  posts.filter(status='publish', tags__isnull=True).count()))
     return rows
+
+
+def latest_snapshot(site):
+    """(path, modified datetime) of the newest snapshot of the site in SNAPSHOT_DIR, or None."""
+    try:
+        files = [p for p in SNAPSHOT_DIR.glob(f'{site.key}-*.json') if p.is_file()]
+        if not files:
+            return None
+        newest = max(files, key=lambda p: p.stat().st_mtime)
+        return newest, datetime.fromtimestamp(newest.stat().st_mtime, tz=dt_timezone.utc)
+    except OSError:
+        return None
 
 
 def fetch_snapshot(site, client=None):

@@ -27,11 +27,11 @@
     <td class="small col-status">
         {% if row.status == 'approved' %}<span class="badge text-bg-success">Approved</span>
         {% elif row.status == 'skipped' %}<span class="badge text-bg-secondary" title="No changes wanted. Nothing will be written for this post.">Skipped</span>
-        {% elif row.status == 'applied' %}<span class="badge text-bg-info">Applied {{ row.review.applied_at|date:"Y-m-d" }}</span>
+        {% elif row.status == 'applied' %}<span class="badge text-bg-info" title="Written to WordPress. To take it back, undo it from the post's page or the change log.">Applied {{ row.review.applied_at|date:"Y-m-d" }}</span>
         {% elif row.status == 'none' %}<span class="text-body-secondary">Not started</span>
         {% elif row.status == 'error' %}<span class="badge text-bg-danger" title="{{ row.suggestion.error }}">Error</span>
         {% else %}<span class="badge text-bg-light border">To review</span>{% endif %}
-        {% if row.status == 'approved' or row.status == 'applied' %}
+        {% if row.status == 'approved' %}
             <div class="text-body-secondary">{% if row.adds or row.removes %}+{{ row.adds|length }} &minus;{{ row.removes|length }}{% else %}no changes{% endif %}</div>
         {% endif %}
         {% if row.status == 'open' and row.yours %}

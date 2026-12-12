@@ -1,8 +1,9 @@
 from django.urls import path
 
 from ai_lab_dtraleigh.views import index_view, posts_view, switch_site_view, sync_view
+from ai_lab_dtraleigh.views_apply import apply_tags_view
 from ai_lab_dtraleigh.views_cleanup import (
-    apply_view, batch_run_view, batch_undo_view, batch_view, changes_view, cleanup_view,
+    apply_view, batch_run_view, batch_stop_view, batch_undo_view, batch_view, changes_view, cleanup_view,
 )
 from ai_lab_dtraleigh.views_guide import guide_view, reapply_view
 from ai_lab_dtraleigh.views_review import (
@@ -33,6 +34,7 @@ urlpatterns = [
     path('tags/changes/<int:batch_id>/', batch_view, name='batch'),
     path('tags/changes/<int:batch_id>/run/', batch_run_view, name='batch_run'),
     path('tags/changes/<int:batch_id>/undo/', batch_undo_view, name='batch_undo'),
+    path('tags/changes/<int:batch_id>/stop/', batch_stop_view, name='batch_stop'),
     path('tags/new-tags/', newtags_view, name='newtags'),
     path('tags/groups/', groups_view, name='groups'),
     path('tags/groups/group/', group_view, name='group'),
@@ -40,5 +42,6 @@ urlpatterns = [
     path('tags/review/reapply/', review_reapply_view, name='review_reapply'),
     path('tags/review/<int:post_id>/', review_decide_view, name='review_decide'),
     path('tags/review/<int:post_id>/row/', review_row_view, name='review_row'),
+    path('tags/apply-tags/', apply_tags_view, name='apply_tags'),
     path('tags/stats/', stats_view, name='stats'),
 ]

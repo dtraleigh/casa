@@ -39,6 +39,7 @@
         <a href="#suggestions">How suggestions are made</a>
         <a href="#stale">Stale suggestions</a>
         <a href="#reviewing">How review decisions work</a>
+        <a href="#applying">How applying tags works</a>
         <a href="#pages">The pages, one by one</a>
         <a class="sub" href="#page-posts">Posts</a>
         <a class="sub" href="#page-post">A post's page</a>
@@ -50,6 +51,7 @@
         <a class="sub" href="#page-newtags">New tags</a>
         <a class="sub" href="#page-groups">Groups</a>
         <a class="sub" href="#page-review">Review</a>
+        <a class="sub" href="#page-apply-tags">Apply tags</a>
         <a class="sub" href="#page-stats">Stats</a>
         <a href="#edge-cases">Edge cases and problems</a>
         <a href="#commands">Commands</a>
@@ -60,6 +62,7 @@
         <a class="sub" href="#cmd-dtr_apply">dtr_apply</a>
         <a class="sub" href="#cmd-dtr_districts">dtr_districts</a>
         <a class="sub" href="#cmd-dtr_suggest">dtr_suggest</a>
+        <a class="sub" href="#cmd-dtr_approve">dtr_approve</a>
         <a class="sub" href="#cmd-dtr_eval">dtr_eval</a>
         <a href="#settings">Settings and safety</a>
         <a href="#glossary">Glossary</a>
@@ -76,7 +79,7 @@
 <h2 class="h4" id="overview">What this tool does</h2>
 <p>
     dtraleigh.com has thousands of posts and a tag list that grew by hand over many years: duplicates, typos,
-    inconsistent capitals, and many posts with few or no tags. This tool fixes that in two stages:
+    inconsistent capitals, and many posts with few or no tags. This tool fixes that in four stages:
 </p>
 <ol>
     <li><strong>Clean up the tags.</strong> Merge duplicates, fix names, and turn little-used categories into tags.
@@ -84,12 +87,15 @@
     <li><strong>Suggest tags for every post.</strong> Code and a local model (Ollama, on emo-server) read each post
         and suggest tags. Rules you write and the district map are applied by code, so they're always followed.</li>
     <li><strong>Review the suggestions.</strong> Decide each proposed new tag once, decide whole groups of similar posts
-        at a time, and go through the rest post by post with the keyboard. Approved posts wait to be written to WordPress.</li>
+        at a time, and go through the rest post by post with the keyboard.</li>
+    <li><strong>Apply the reviewed tags.</strong> Dry-run the approved posts, then write them to WordPress. Any post, or
+        a whole run, can be undone.</li>
 </ol>
 <p>
     casa keeps its own copy of the site's posts, tags and categories, made by <strong>syncing</strong>. Everything
     except applying is done on that copy. Nothing is written to WordPress unless you approve it,
-    <code>DTR_WP_WRITES_ENABLED</code> is on, and you press Apply (or run <code>dtr_apply --commit</code>).
+    <code>DTR_WP_WRITES_ENABLED</code> is on, and you press Apply on the Apply or Apply tags tab (or run
+    <code>dtr_apply --commit</code>).
 </p>
 <pre class="mermaid">
 flowchart LR
@@ -100,11 +106,8 @@ flowchart LR
     RULES["Your rules and<br/>the district map"] --> SUGG
     MODEL["Local model<br/>(Ollama)"] --> SUGG
     SUGG --> REVIEW["Review: new tags,<br/>groups, post by post"]
-    REVIEW -.->|"Phase 5: apply,<br/>not built yet"| WP
+    REVIEW -->|"Apply tags: dry run, then write"| WP
 </pre>
-<p class="small text-body-secondary">
-    Writing reviewed tags to WordPress (Phase 5) isn't built yet. Approving a post saves your decision in casa, ready for it.
-</p>
 
 {# ============================================================================ progress #}
 <h2 class="h4" id="progress">Where {{ site.name|default:"this site" }} is now</h2>
@@ -150,7 +153,8 @@ flowchart LR
 <h2 class="h4" id="happy-path">The happy path</h2>
 <p>
     The tabs run left to right in this order, and their numbers are the step numbers below.
-    Steps 1&ndash;4 clean up the tags, 5&ndash;6 suggest new ones, and 7&ndash;9 review the suggestions. Clean up first:
+    Steps 1&ndash;4 clean up the tags, 5&ndash;6 suggest new ones, 7&ndash;9 review the suggestions, and 10 writes them
+    to WordPress. Clean up first:
     suggesting against a messy tag list spreads the mess, and merges after that mean re-applying the rules. Step 6 is a
     loop: add rules, generate, score, and repeat until the scores are good enough.
 </p>
@@ -168,7 +172,8 @@ flowchart TD
     S6D -->|"good enough"| S7["7. Decide new tags<br/>New tags tab"]
     S7 --> S8["8. Review groups<br/>Groups tab"]
     S8 --> S9["9. Review the rest<br/>Review tab, keyboard"]
-    S9 --> S10["10. Write to WordPress<br/>Phase 5, not built yet"]
+    S9 --> S10["10. Dry run, then apply<br/>Apply tags tab"]
+    S10 -->|"check on the site;<br/>undo a post if needed"| S4
 </pre>
 
 <div class="vstack gap-2">
@@ -239,7 +244,11 @@ flowchart TD
     off what you keep rejecting.
 </div></div>
 <div class="card step-card"><div class="card-body py-2">
-    <strong>10. Write to WordPress</strong>: Phase 5, not built yet. The approved posts wait in casa until then.
+    <strong>10. Dry run, then apply</strong> (<a href="{% url 'ai_lab_dtraleigh:apply_tags' %}">Apply tags</a>). On live,
+    take a snapshot first: <code>python manage.py dtr_snapshot --site {{ key }}</code>. Dry-run the approved posts and
+    read a few on the batch page. Start small: "How many posts" 10, apply, check those posts on the site, and undo one
+    from its page to see it work. Then apply the rest in a few runs, untagged posts first (they come first anyway).
+    Spot-check as you go in the <a href="{% url 'ai_lab_dtraleigh:changes' %}">Change log</a>.
 </div></div>
 </div>
 
@@ -309,7 +318,7 @@ flowchart TD
     Q -->|"an Implies, Alias or Never rule,<br/>a confirmed district guess,<br/>an applied merge or rename"| R["Rules or tags changed:<br/>Re-apply rules.<br/>Seconds, no model."]
     Q -->|"a Guidance rule,<br/>a district description,<br/>a renamed district tag"| P["Prompt changed:<br/>every post needs the model.<br/>dtr_suggest --status stale, hours."]
     Q -->|"a post edited in WordPress,<br/>then synced"| E["Post edited:<br/>that post needs the model.<br/>dtr_suggest --status stale."]
-    Q -->|"cleanup decisions, the answer key,<br/>review decisions, new-tag decisions"| N["Nothing goes stale"]
+    Q -->|"cleanup decisions, the answer key,<br/>review decisions, new-tag decisions,<br/>applying tags"| N["Nothing goes stale"]
 </pre>
 <div class="table-responsive">
 <table class="table table-sm align-middle">
@@ -326,6 +335,8 @@ flowchart TD
         <tr><td>Change a post's tags in WordPress, then sync</td><td>WordPress, then Posts</td><td>that post</td><td>Re-apply rules</td></tr>
         <tr><td>Cleanup decisions, the answer key, guessing districts</td><td>Cleanup, post pages, Districts</td><td>nothing</td><td>&mdash;</td></tr>
         <tr><td>Approve, skip or reopen a post; decide a group or a new tag</td><td>Review, Groups, New tags</td><td>nothing</td><td>&mdash;</td></tr>
+        <tr><td>Apply tags (or undo a post or a batch)</td><td>Apply tags, Change log</td><td>nothing: the posts it wrote are re-applied when it finishes</td><td>&mdash;</td></tr>
+        <tr><td>Apply tags that creates a tag a rule or district planned</td><td>Apply tags</td><td>every post</td><td>Re-apply rules</td></tr>
     </tbody>
 </table>
 </div>
@@ -356,9 +367,9 @@ flowchart TD
     <tbody>
         <tr><td>Not started</td><td>No suggestion yet. Press <kbd>r</kbd> on the Review page, or run <code>dtr_suggest</code>.</td></tr>
         <tr><td>To review</td><td>Waiting for you. "2 decided" means a group already decided some of its tags.</td></tr>
-        <tr><td><span class="badge text-bg-success">Approved</span></td><td>Reviewed; what's selected is queued to be written in Phase 5.</td></tr>
+        <tr><td><span class="badge text-bg-success">Approved</span></td><td>Reviewed; what's selected waits on Apply tags to be written.</td></tr>
         <tr><td><span class="badge text-bg-secondary">Skipped</span></td><td>Reviewed; no changes wanted. Nothing will be written for it, not even approved new tags.</td></tr>
-        <tr><td>Applied</td><td>Written to WordPress (Phase 5), with the date.</td></tr>
+        <tr><td><span class="badge text-bg-info">Applied</span></td><td>Written to WordPress by Apply tags, with the date. Undoing it puts it back to Approved.</td></tr>
         <tr><td>Error, stale</td><td>As on the Posts tab. You can still approve; your decisions are kept when it's regenerated.</td></tr>
     </tbody>
 </table>
@@ -373,7 +384,7 @@ flowchart TD
     R2 -->|"no"| R3{"You chose it for this post,<br/>here or for its group?"}
     R3 -->|"added it"| YES["Added"]
     R3 -->|"turned it down"| NO
-    R3 -->|"no choice"| R4{"A new tag approved or<br/>merged in New tags?"}
+    R3 -->|"no choice"| R4{"A new tag approved or<br/>merged in New tags, and<br/>the post isn't applied yet?"}
     R4 -->|"yes"| YES
     R4 -->|"no"| R5{"The post is<br/>already approved?"}
     R5 -->|"yes: it came later"| WAIT["Not added:<br/>new since you approved"]
@@ -385,9 +396,47 @@ flowchart TD
     <li><strong>Approve</strong> saves the row as it shows: filled chips are added, struck-through current tags removed.
         A pre-selected tag you turned off is saved as turned down. A tag that simply stayed unselected isn't, so a later
         "approve" in New tags can still reach that post.</li>
-    <li><strong>Reopen</strong> puts an approved or skipped post back in "To review" with its choices intact.</li>
+    <li><strong>Reopen</strong> puts an approved, skipped or applied post back in "To review" with its choices intact.
+        Approve it again and Apply tags writes only the difference.</li>
+    <li>Once a post is <strong>applied</strong>, later suggestions and later New tags decisions don't change it: they show
+        as "new since you approved". An applied post can't be skipped; undo it instead.</li>
     <li>A name typed in the add-tag box that matches an existing tag (ignoring capitals, plurals and a leading "The")
         becomes that tag. Anything else is a new tag, and it waits in New tags like the model's proposals.</li>
+</ul>
+
+{# ============================================================================ applying #}
+<h2 class="h4" id="applying">How applying tags works</h2>
+<p>
+    Apply tags writes the approved posts through the same change log as the cleanup. Each run is one batch.
+</p>
+<pre class="mermaid">
+flowchart TD
+    A["Approved posts"] --> W{"A selected new tag<br/>still undecided?"}
+    W -->|"yes"| HOLD["Waits for New tags"]
+    W -->|"no"| R{"Anything to<br/>add or remove?"}
+    R -->|"no"| STAY["Stays approved:<br/>nothing to write yet"]
+    R -->|"yes"| READY["Ready"]
+    READY --> DRY["Dry run: reads WordPress,<br/>sends nothing"]
+    READY --> RUN["Apply: new tags created first,<br/>then each post, about one a second"]
+    RUN --> EACH["For each post: read its tags again,<br/>then add yours and<br/>take off the removed ones"]
+    EACH --> DONE["Review becomes Applied"]
+    DONE -->|"undo the post or the batch"| BACK["Tags put back;<br/>review back to Approved"]
+</pre>
+<ul class="small">
+    <li><strong>Nothing is overwritten.</strong> Each post's tags are read again just before its write, and only your
+        additions and removals are applied to them, so a tag added in WordPress since the last sync stays.</li>
+    <li><strong>New tags</strong> (approved in New tags, or planned by a rule or district) are created first, once per
+        run. If WordPress already has a tag with that name, that one is used.</li>
+    <li><strong>Changed your mind after starting?</strong> A post whose decision changed after its batch was planned
+        (reopened, skipped or approved again) is left alone, with a note in the batch.</li>
+    <li><strong>Undo one post</strong> from its page or its batch, or <strong>the whole batch</strong>, which can also
+        delete the new tags it created if no post uses them any more. Undoing puts each post's review back to Approved,
+        so it shows up on Apply tags again; reopen it if you no longer want it.</li>
+    <li><strong>Suggestions stay current:</strong> when a run finishes, the posts it wrote have their suggestions
+        re-applied to their new tags. Creating a tag that a rule or district planned changes the rules, so the banner then
+        offers "Re-apply rules" for the rest.</li>
+    <li><strong>A safety net:</strong> <code>dtr_snapshot</code> before writing to live, and
+        <code>dtr_apply --restore &lt;file&gt;</code> puts every post's tags back from it.</li>
 </ul>
 
 {# ============================================================================ pages #}
@@ -403,8 +452,8 @@ flowchart TD
     <li><strong>Generate suggestions for the ticked posts</strong> asks the model for one post at a time, about 5&ndash;15
         seconds each, and fills in each row as it goes. Use it for a handful of posts. For hundreds, use <code>dtr_suggest</code>.</li>
     <li>A post's title opens its page in casa; the arrow opens it on the site; the pencil opens it in WordPress.</li>
-    <li>A reviewed post shows an "approved" or "skipped" badge, which opens it on the Review page. The chips here show
-        the suggestion as it was made, not your decisions.</li>
+    <li>A reviewed post shows an "approved", "skipped" or "applied" badge, which opens it on the Review page. The chips
+        here show the suggestion as it was made, not your decisions.</li>
 </ul>
 
 <h3 class="h5" id="page-post">A post's page</h3>
@@ -415,7 +464,8 @@ flowchart TD
         without the model.</li>
     <li>"The prompt", "The model's raw answer" and "The text casa reads from this post" show exactly what went in and
         came out, which is the first place to look when a suggestion is odd.</li>
-    <li><strong>Review</strong> (right-hand card): the post's review status, and what approving it would add and remove.</li>
+    <li><strong>Review</strong> (right-hand card): the post's review status, and what approving it would add and remove.
+        An approved post that's ready has "Apply this post"; an applied one links to its batch and has "Undo this post".</li>
     <li><strong>Answer key</strong> (right-hand form): tick every tag this post should have, add others by name, and
         save. It changes nothing on the site; <code>dtr_eval</code> scores suggestions against these answers.</li>
 </ul>
@@ -423,12 +473,13 @@ flowchart TD
 <h3 class="h5" id="page-cleanup"><span class="badge text-bg-secondary me-1">2</span>Cleanup</h3>
 <p>Decisions only: nothing here changes WordPress until it's applied on the Apply tab.</p>
 <ul>
-    <li><strong>Find candidates</strong> looks for exact duplicates, likely typos, lowercase names, the planned district
-        renames and categories to turn into tags. <strong>Also ask the model</strong> adds groups the model thinks name
+    <li><strong>Find candidates</strong> looks for exact duplicates, likely typos, the planned district renames and
+        categories to turn into tags. It doesn't propose capitalizing lowercase names: WordPress treats "hotels" and
+        "Hotels" as one tag, and its address is the same either way. <strong>Also ask the model</strong> adds groups the model thinks name
         the same thing; it can take a minute.</li>
     <li><strong>Duplicate groups</strong>, in tabs: To review, Later, Approved, Not duplicates, and Applied or undone.
         For each group, choose the tag to keep and the name it should end up with, then Merge, "Not duplicates" or
-        Later. A warning appears when posts carry several of the group's tags, since they may be related rather
+        Later. The name starts as the kept tag's own, so the merge doesn't rename it unless you type another. A warning appears when posts carry several of the group's tags, since they may be related rather
         than duplicates.</li>
     <li><strong>Merge other tags</strong> adds a group of your own, by name.</li>
     <li><strong>Renames:</strong> edit the new names, tick them (the box in the header ticks them all) and approve.
@@ -460,13 +511,16 @@ flowchart LR
     F --> G["Undo"]
 </pre>
 <ul>
-    <li>Every dry run, apply and undo is a <strong>batch</strong>, listed newest first. A batch's page shows each change,
-        post by post.</li>
+    <li>Every dry run, apply and undo is a <strong>batch</strong>, listed newest first, from Apply and Apply tags alike.
+        A batch's page shows each change, post by post; a post's title opens its page in casa, the pencil opens it in
+        WordPress.</li>
     <li>The page you're sent to after Apply runs the batches one after another. Keep it open. If it closes, open the
         batch and click Continue: it picks up where it stopped.</li>
     <li><strong>Undo</strong> always starts as a dry run of the undo, so you can read it first. Undoing a merge recreates
         the deleted tags with their old names and addresses but new IDs, and rules, district members and answer-key
         posts follow them.</li>
+    <li>In an Apply tags batch, each written post has <strong>Undo this post</strong>. It plans an undo of just that
+        post, which you check and run like any other. "Undo the rest" then covers what's left.</li>
 </ul>
 
 <h3 class="h5" id="page-districts"><span class="badge text-bg-secondary me-1">5</span>Districts</h3>
@@ -520,6 +574,8 @@ flowchart LR
     <li><strong>Save choices</strong> records them on each post and leaves the posts to review, so the Review page shows
         them as already decided. <strong>Save and approve all</strong> approves every post as it then shows.</li>
     <li>Only posts still to review are in a group, so approved posts drop out and groups shrink as you go.</li>
+    <li><strong>Every group at once:</strong> <a href="#cmd-dtr_approve"><code>dtr_approve</code></a> approves every post
+        still to review, as shown or with "Add where suggested" for everything. It counts first.</li>
 </ul>
 
 <h3 class="h5" id="page-review"><span class="badge text-bg-secondary me-1">9</span>Review</h3>
@@ -546,6 +602,21 @@ flowchart LR
     <li><strong>Ticked posts:</strong> approve as shown, skip, regenerate (one at a time, with the model) or re-apply rules.</li>
     <li>The status column shows the decision, "+2 &minus;1" for what an approved post would add and remove, and badges for
         new tags waiting in New tags, suggestions that came after you approved, and stale suggestions.</li>
+    <li>Nothing here writes to WordPress: approved posts go out from Apply tags.</li>
+</ul>
+
+<h3 class="h5" id="page-apply-tags"><span class="badge text-bg-secondary me-1">10</span>Apply tags</h3>
+<ul>
+    <li>Three figures: the posts <strong>ready to write</strong> (with the tags they add and remove and the new tags
+        they'd create), those <strong>waiting for New tags</strong>, and those <strong>approved with nothing to write</strong>,
+        which stay approved so a later New tags decision can still reach them.</li>
+    <li><strong>How many posts</strong> takes the first N in the order shown: fewest tags first, then the order you
+        approved them. Leave it empty for all.</li>
+    <li><strong>Dry run</strong> sends nothing. <strong>Apply</strong> appears only when writes are on, and asks first.
+        Either one opens the change log, which runs the batch; keep it open until it finishes.</li>
+    <li>On live, the page shows the newest snapshot, or warns if there's none.</li>
+    <li>A batch that stopped part-way is listed at the top; its posts aren't offered again until it's finished or undone.</li>
+    <li>"Apply this post" on a post's page opens this page for that post alone.</li>
 </ul>
 
 <h3 class="h5" id="page-stats">Stats</h3>
@@ -601,7 +672,8 @@ flowchart LR
 
     <dt>A suggested tag doesn't exist yet</dt>
     <dd>New tags (dashed chips) wait for a decision in New tags; districts that don't exist yet are planned by their
-        rules. Either is created in WordPress only when an approved post first uses it (Phase 5).</dd>
+        rules. Either is created in WordPress by Apply tags, when an approved post first uses it. From then on it's an
+        ordinary tag everywhere, with nothing to decide.</dd>
 
     <dt>A suggestion changed after you approved the post</dt>
     <dd>Your approval stands, and only what you approved will be written. Anything newly suggested that would start
@@ -618,8 +690,21 @@ flowchart LR
         means leave the post alone for good.</dd>
 
     <dt>A post is edited in WordPress after you approved it</dt>
-    <dd>The approval stands. Phase 5 reads each post's tags again just before writing, so tags added in WordPress meanwhile
-        are kept.</dd>
+    <dd>The approval stands. Apply tags reads each post's tags again just before writing, so tags added in WordPress
+        meanwhile are kept.</dd>
+
+    <dt>A post is open in the WordPress editor while its tags are applied</dt>
+    <dd>Reload the editor before saving there, or it may save its old tags back over the new ones.</dd>
+
+    <dt>Posts' "last modified" dates changed</dt>
+    <dd>WordPress sets it whenever a post's tags change. Expected, and harmless; the next sync reads those posts again.</dd>
+
+    <dt>An applied post needs another tag</dt>
+    <dd>Reopen it on Review, add the tag and approve it again. Apply tags then writes only the new tag.</dd>
+
+    <dt>Undo everything from a day of applying</dt>
+    <dd>Undo each batch from the Change log, newest first. As a last resort,
+        <code>dtr_apply --site live --restore &lt;snapshot&gt;</code> sets every post's tags back to the snapshot's.</dd>
 </dl>
 
 {# ============================================================================ commands #}
@@ -635,12 +720,13 @@ flowchart LR
     <tbody>
         <tr><td><a href="#cmd-dtr_wp_check"><code>dtr_wp_check</code></a></td><td>Checks the connection and the plugin</td><td>only with <code>--write-test</code>, on dev</td><td>setup</td></tr>
         <tr><td><a href="#cmd-dtr_sync"><code>dtr_sync</code></a></td><td>Copies posts, tags and categories into casa</td><td>no</td><td>1</td></tr>
-        <tr><td><a href="#cmd-dtr_snapshot"><code>dtr_snapshot</code></a></td><td>Saves the site's tags and categories to a file</td><td>no</td><td>before 3</td></tr>
+        <tr><td><a href="#cmd-dtr_snapshot"><code>dtr_snapshot</code></a></td><td>Saves the site's tags and categories to a file</td><td>no</td><td>before 3 and 10</td></tr>
         <tr><td><a href="#cmd-dtr_find_duplicates"><code>dtr_find_duplicates</code></a></td><td>Finds cleanup candidates</td><td>no</td><td>2</td></tr>
-        <tr><td><a href="#cmd-dtr_apply"><code>dtr_apply</code></a></td><td>Applies or undoes the cleanup</td><td>yes, with <code>--commit</code></td><td>3&ndash;4</td></tr>
+        <tr><td><a href="#cmd-dtr_apply"><code>dtr_apply</code></a></td><td>Applies or undoes the cleanup or the reviewed tags; restores a snapshot</td><td>yes, with <code>--commit</code></td><td>3&ndash;4, 10</td></tr>
         <tr><td><a href="#cmd-dtr_districts"><code>dtr_districts</code></a></td><td>Sets up districts and guesses place tags' districts</td><td>no</td><td>5</td></tr>
         <tr><td><a href="#cmd-dtr_suggest"><code>dtr_suggest</code></a></td><td>Generates or re-applies suggestions</td><td>no</td><td>6b</td></tr>
         <tr><td><a href="#cmd-dtr_eval"><code>dtr_eval</code></a></td><td>Scores suggestions against the answer key</td><td>no</td><td>6d</td></tr>
+        <tr><td><a href="#cmd-dtr_approve"><code>dtr_approve</code></a></td><td>Approves every post still to review at once</td><td>no</td><td>8&ndash;9</td></tr>
     </tbody>
 </table>
 </div>
@@ -670,7 +756,7 @@ python manage.py dtr_sync --site {{ key }} --full --verify</pre>
 <h3 class="h5" id="cmd-dtr_snapshot"><code>dtr_snapshot</code></h3>
 <p>Saves every post's tags and categories, plus the tag and category lists, to a JSON file. Read-only, and read from
     WordPress itself rather than casa's copy. <strong>When:</strong> before each batch of writes to live, as a record of
-    how the site was.</p>
+    how the site was. <code>dtr_apply --restore</code> can put every post's tags back from it.</p>
 <table class="table table-sm"><tbody>
     <tr><td class="text-nowrap"><code>--output PATH</code></td><td>Where to write it. Default: <code>dtraleigh_snapshots/&lt;site&gt;-&lt;time&gt;.json</code> in casa's folder.</td></tr>
 </tbody></table>
@@ -686,18 +772,45 @@ python manage.py dtr_sync --site {{ key }} --full --verify</pre>
 <pre class="cmd">python manage.py dtr_find_duplicates --site {{ key }} --model</pre>
 
 <h3 class="h5" id="cmd-dtr_apply"><code>dtr_apply</code></h3>
-<p>Applies the approved merges, renames and category conversions, or undoes a batch, exactly as the Apply and Change
-    log pages do. <strong>A dry run unless <code>--commit</code></strong>, which also needs writes on. Each item is its
-    own batch in the change log. <strong>When:</strong> for big batches that would outlast a browser, or to resume or undo
-    from the shell.</p>
+<p>Applies the approved cleanup or the approved posts' tags, undoes a batch (or one post of it), or restores a snapshot,
+    exactly as the Apply, Apply tags and Change log pages do. <strong>A dry run unless <code>--commit</code></strong>,
+    which also needs writes on. Every run is recorded in the change log. <strong>When:</strong> for big runs that would
+    outlast a browser, or to resume or undo from the shell.</p>
 <table class="table table-sm"><tbody>
     <tr><td class="text-nowrap"><code>--commit</code></td><td>Write to WordPress. Without it, a dry run.</td></tr>
+    <tr><td class="text-nowrap">(nothing else)</td><td>The approved cleanup: each merge, rename or category is its own batch.</td></tr>
+    <tr><td class="text-nowrap"><code>--enrich</code></td><td>The approved posts' tags, as Apply tags does, in one batch.</td></tr>
+    <tr><td class="text-nowrap"><code>--limit N</code></td><td>With <code>--enrich</code>: only the first N ready posts.</td></tr>
     <tr><td class="text-nowrap"><code>--batch N</code></td><td>Run or resume batch N, as it was created.</td></tr>
     <tr><td class="text-nowrap"><code>--undo N</code></td><td>Undo batch N (a dry run of the undo unless <code>--commit</code>).</td></tr>
+    <tr><td class="text-nowrap"><code>--post WP_ID</code></td><td>With <code>--undo</code> or <code>--restore</code>: only this post.</td></tr>
+    <tr><td class="text-nowrap"><code>--restore FILE</code></td><td>Sets every post's tags back to a <code>dtr_snapshot</code> file's. Tags only; posts that already match are skipped, and tags deleted since are found by their address where possible.</td></tr>
 </tbody></table>
-<pre class="cmd">python manage.py dtr_apply --site {{ key }}                 # dry run of everything approved
-python manage.py dtr_apply --site {{ key }} --commit
-python manage.py dtr_apply --site {{ key }} --undo 12 --commit</pre>
+<pre class="cmd">python manage.py dtr_apply --site {{ key }}                 # dry run of the approved cleanup
+python manage.py dtr_apply --site {{ key }} --enrich --limit 10 --commit
+python manage.py dtr_apply --site {{ key }} --undo 12 --post 3832 --commit
+python manage.py dtr_apply --site {{ key }} --restore dtraleigh_snapshots/{{ key }}-20261206-090000.json</pre>
+
+<h3 class="h5" id="cmd-dtr_approve"><code>dtr_approve</code></h3>
+<p>Approves every post still to review at once, as "Save and approve all" on every Groups page would. Writes only to
+    casa: the posts then wait on Apply tags. <strong>Only counts unless <code>--commit</code></strong>: how many posts,
+    and how many tags each way adds by source. <strong>When:</strong> when the suggestions look right and going
+    through the groups one by one isn't worth it.</p>
+<ul>
+    <li><strong>As shown</strong> (the default): each post gets what the Review page shows selected: the sources that
+        start selected, your own choices, and New tags decisions.</li>
+    <li><strong><code>--where-suggested</code></strong> also adds every suggestion nobody has decided, as
+        "Add where suggested" on every line: mentions in the text, model picks held back, and new tags. A post with
+        a new tag still undecided in New tags then waits on Apply tags, so decide those names first.</li>
+    <li>Either way, what you decided on a post stays, and so does a rejection in New tags. Posts whose suggestion
+        failed are left alone. Any post can be reopened on the Review page before it's applied.</li>
+</ul>
+<table class="table table-sm"><tbody>
+    <tr><td class="text-nowrap"><code>--where-suggested</code></td><td>Add every undecided suggestion too.</td></tr>
+    <tr><td class="text-nowrap"><code>--commit</code></td><td>Approve them. Without it, only count.</td></tr>
+</tbody></table>
+<pre class="cmd">python manage.py dtr_approve --site {{ key }} --where-suggested            # count
+python manage.py dtr_approve --site {{ key }} --where-suggested --commit   # approve</pre>
 
 <h3 class="h5" id="cmd-dtr_districts"><code>dtr_districts</code></h3>
 <p>Sets up the Districts group, and has the model guess which district each place tag belongs to. Guesses are only
@@ -789,7 +902,8 @@ python manage.py dtr_eval --site {{ key }} --model llama3.1:8b --model qwen2.5:7
 <h2 class="h4" id="glossary">Glossary</h2>
 <dl class="row small">
     <dt class="col-sm-3">Answer key</dt><dd class="col-sm-9">About 30 posts you tagged by hand, used only to score suggestions.</dd>
-    <dt class="col-sm-3">Approved</dt><dd class="col-sm-9">Reviewed, with its selected tags queued for Phase 5 to write to WordPress.</dd>
+    <dt class="col-sm-3">Applied</dt><dd class="col-sm-9">Written to WordPress by Apply tags. Undoing it makes it Approved again.</dd>
+    <dt class="col-sm-3">Approved</dt><dd class="col-sm-9">Reviewed, with its selected tags waiting on Apply tags to be written to WordPress.</dd>
     <dt class="col-sm-3">Batch</dt><dd class="col-sm-9">One applied (or dry-run, or undo) item in the change log, with every change it made.</dd>
     <dt class="col-sm-3">Dry run</dt><dd class="col-sm-9">Reads WordPress and records what it would send, and sends nothing.</dd>
     <dt class="col-sm-3">Group</dt><dd class="col-sm-9">Posts still to review that share their tags, decided together on Groups.</dd>
@@ -803,6 +917,7 @@ python manage.py dtr_eval --site {{ key }} --model llama3.1:8b --model qwen2.5:7
     <dt class="col-sm-3">Regenerate</dt><dd class="col-sm-9">Ask the model again: seconds a post, hours for the site.</dd>
     <dt class="col-sm-3">Reopen</dt><dd class="col-sm-9">Put an approved or skipped post back to "To review", keeping its choices.</dd>
     <dt class="col-sm-3">Skipped</dt><dd class="col-sm-9">Reviewed, with no changes wanted: nothing will be written for it.</dd>
+    <dt class="col-sm-3">Snapshot</dt><dd class="col-sm-9">A file of every post's tags and categories, saved by <code>dtr_snapshot</code>; <code>dtr_apply --restore</code> puts tags back from it.</dd>
     <dt class="col-sm-3">Stale</dt><dd class="col-sm-9">A suggestion made with an older prompt, older rules, or an older version of the post or its tags.</dd>
     <dt class="col-sm-3">Sync</dt><dd class="col-sm-9">Copy the site's posts, tags and categories into casa. Read-only.</dd>
 </dl>

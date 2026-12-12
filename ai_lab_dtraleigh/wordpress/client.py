@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 USER_AGENT = 'casa-dtraleigh-tagger/1.0'
 PER_PAGE = 100
 MIN_INTERVAL = 0.25          # seconds between requests
+MIN_WRITE_INTERVAL = 1.0     # seconds between writes: about one a second, gently on the live site
 MAX_RETRIES = 3
 BACKOFF_SECONDS = 2.0        # 2, 4, 8
 MAX_RETRY_AFTER = 60.0
@@ -117,7 +118,7 @@ HARMLESS_PROBES = (
 
 class WordPressClient:
     def __init__(self, base_url, user, password, *, timeout=None, session=None,
-                 min_interval=MIN_INTERVAL, sleep=time.sleep):
+                 min_interval=MIN_INTERVAL, min_write_interval=MIN_WRITE_INTERVAL, sleep=time.sleep):
         parts = urlsplit(base_url or '')
         if parts.scheme != 'https' or not parts.netloc:
             raise ValueError(f'WordPress address must use https: {base_url!r}')
@@ -130,8 +131,10 @@ class WordPressClient:
         self.session.auth = (user, password)
         self._user = user
         self._min_interval = min_interval
+        self._min_write_interval = min_write_interval
         self._sleep = sleep
         self._last_request = None
+        self._last_write = None
         self.request_count = 0
 
     @classmethod
@@ -332,7 +335,12 @@ class WordPressClient:
             logger.info('Not sent (%s): %s %s %s %s', reason, self.host, method, path, payload)
             return WriteResult(method, path, payload, sent=False, data=simulated)
 
+        if self._last_write is not None:
+            gap = self._min_write_interval - (time.monotonic() - self._last_write)
+            if gap > 0:
+                self._sleep(gap)
         logger.info('Sending %s %s %s %s', self.host, method, path, payload)
+        self._last_write = time.monotonic()
         response = self._request(
             method, path, params=params, json=payload,
             retry_statuses=WRITE_RETRY_STATUSES, retry_connection_errors=False,

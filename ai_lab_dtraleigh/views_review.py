@@ -1,6 +1,7 @@
 """Phase 4 pages: New tags (the inbox), Groups, the Review table and Stats.
 
-Nothing here writes to WordPress. Decisions are saved in casa, where Phase 5 will pick up the approved ones.
+Nothing here writes to WordPress. Decisions are saved in casa, where Apply tags (views_apply.py) picks up the
+approved ones.
 """
 import json
 from collections import Counter, defaultdict
@@ -153,6 +154,10 @@ def review_decide_view(request, post_id):
     status = ACTIONS.get(data.get('action') if isinstance(data, dict) else None)
     if status is None:
         return JsonResponse({'error': 'The action must be approve, skip or reopen.'}, status=400)
+    current = review_tools.review_of(post)
+    if status == Review.SKIPPED and current is not None and current.status == Review.APPLIED:
+        return JsonResponse({'error': "Its tags are already in WordPress, so it can't be skipped. To take them back, "
+                                      "undo it from the post's page or the change log."}, status=400)
     engine, inbox = _tools(post.site)
     post = review_tools.with_row_data(WPPost.objects.filter(pk=post.pk)).get()
     review_tools.decide(post, status, on=_strings(data.get('on')), off=_strings(data.get('off')),
@@ -315,8 +320,8 @@ def group_view(request):
         approve = params.get('action') == 'approve'
         n = review_tools.decide_group(rows, choices, approve=approve, user=request.user, inbox=inbox)
         if approve:
-            messages.success(request, f'Approved {n} post(s) as they now show. They are queued for Phase 5; '
-                                      'nothing was written to WordPress.')
+            messages.success(request, f'Approved {n} post(s) as they now show. Nothing was written to WordPress: '
+                                      'they wait on Apply tags.')
         else:
             messages.success(request, f'Saved {len(choices)} decision(s) on {n} post(s). Review the rest one by one, '
                                       'or approve the group.')

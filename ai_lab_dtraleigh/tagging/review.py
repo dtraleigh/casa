@@ -1,5 +1,5 @@
 """Phase 4: what you decide about the suggestions, post by post, for a group at once, and for new tags.
-Writes only to casa's database, never to WordPress (that's Phase 5).
+Writes only to casa's database. Apply tags (tagging/enrich.py) writes approved posts to WordPress.
 
 A post's decisions live in its Review, keyed like TagRef.key: an existing tag by its WordPress ID, a tag
 that doesn't exist yet by its name. Regenerating or re-applying replaces a suggestion's tag rows but not
@@ -11,10 +11,14 @@ Whether a suggested tag ends up on the post, by the first of these that applies:
 2. the post is skipped: no;
 3. you added it to this post (on the Review page, or for its group): yes;
 4. you turned it down for this post: no;
-5. a new tag approved or merged in the inbox: yes, on every post it was proposed for;
+5. a new tag approved or merged in the inbox: yes, on every post it was proposed for that isn't
+   applied yet (applying records what it added as your own choice, so a later decision can't change it);
 6. the post is approved (or applied): no, so only what you checked gets written. A suggestion that
    arrives after you approved waits for you ("new since you approved");
 7. otherwise, as it started: selected or not, by its source (suggest.PRESELECT).
+
+A new tag's name stops being new once a tag with that name exists (Apply tags created it, or it was made
+in WordPress): it is then that tag, and needs no decision.
 """
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -26,7 +30,7 @@ from django.utils import timezone
 from ai_lab_dtraleigh.models import NewTag, Review, SuggestedTag, Suggestion, WPCategory, WPPost, WPTag
 from ai_lab_dtraleigh.tagging.duplicates import normalize
 from ai_lab_dtraleigh.tagging.rules import RuleSet, TagRef
-from ai_lab_dtraleigh.tagging.suggest import MAX_NEW_TAG_LENGTH, PRECEDENCE, PRESELECT, stale_reasons
+from ai_lab_dtraleigh.tagging.suggest import MAX_NEW_TAG_LENGTH, PRECEDENCE, PRESELECT, Engine, stale_reasons
 
 S = SuggestedTag
 YOU = 'you'                     # the source of a tag you added yourself
@@ -125,6 +129,10 @@ class Inbox:
     def is_planned(self, ref):
         return ref.is_new and normalize(ref.name) in self.planned
 
+    def made_since(self, ref):
+        """The tag a new name has become since it was suggested (created by Apply tags or in WordPress), or None."""
+        return self.rules.by_name.get(ref.name.casefold()) if ref.is_new else None
+
     def decision(self, ref):
         """The NewTag deciding a new tag, or None: an existing tag, a planned one, or not decided yet."""
         if not ref.is_new or self.is_planned(ref):
@@ -136,16 +144,17 @@ class Inbox:
         return d is not None and d.status in (NewTag.APPROVED, NewTag.MERGED)
 
     def resolve(self, ref):
-        """What `ref` becomes: itself, the inbox's new name or the tag it was merged into, or None if rejected."""
+        """What `ref` becomes: itself, the inbox's new name or the tag it was merged into, or None if rejected.
+        A new name that a tag now has becomes that tag."""
         d = self.decision(ref)
-        if d is None:
-            return ref
-        if d.status == NewTag.REJECTED:
+        if d is not None and d.status == NewTag.REJECTED:
             return None
-        if d.status == NewTag.MERGED:
+        if d is not None and d.status == NewTag.MERGED:
             return self.rules.ref(d.merge_wp_id, d.merge_name)
-        name = d.final_name or ref.name
-        tag = self.rules.by_name.get(name.casefold())       # created in WordPress since
+        if not ref.is_new:
+            return ref
+        name = (d.final_name or ref.name) if d is not None else ref.name
+        tag = self.rules.by_name.get(name.casefold())       # created since
         return TagRef(tag.wp_id, tag.name) if tag else TagRef(None, name)
 
     def state(self, ref):
@@ -156,7 +165,7 @@ class Inbox:
             return 'planned'
         d = self.decision(ref)
         if d is None:
-            return 'proposed'
+            return '' if self.made_since(ref) else 'proposed'
         if d.status == NewTag.APPROVED and (d.final_name or d.name).casefold() != ref.name.casefold():
             return 'renamed'
         return d.status
@@ -187,7 +196,7 @@ def _state(key, shown, status, add, reject, inbox_yes, starts_selected):
         return True, True
     if key in reject:
         return False, True
-    if inbox_yes:
+    if inbox_yes and status != Review.APPLIED:
         return True, True
     if status in (Review.APPROVED, Review.APPLIED):
         return False, False
@@ -463,11 +472,14 @@ def decide(post, status, *, on=(), off=(), names=(), remove=(), user=None, inbox
     return review
 
 
-def approve_as_shown(row, inbox, *, user=None, status=Review.APPROVED):
-    """Approve (or skip) a post exactly as its row shows now: what's selected is added."""
+def approve_as_shown(row, inbox, *, user=None, status=Review.APPROVED, also=()):
+    """Approve (or skip) a post exactly as its row shows now: what's selected is added, and so are the chips in
+    `also` (approve_all's "where suggested")."""
     review = row.review or Review(post=row.post)
-    add, reject = _merge_decisions(row, [c.ref for c in row.chips if c.on],
-                                   [c.ref for c in row.chips if not c.on and not c.disabled],
+    on = [c for c in row.chips if c.on] + [c for c in also if not c.on]
+    keys = {c.key for c in on}
+    add, reject = _merge_decisions(row, [c.ref for c in on],
+                                   [c.ref for c in row.chips if c.key not in keys and not c.disabled],
                                    {entry_ref(e).key for e in review.reject})
     review.add = [entry(r) for r in add.values()]
     review.reject = [entry(r) for r in reject.values()]
@@ -594,6 +606,58 @@ def decide_group(rows, choices, *, approve=False, user=None, inbox):
     return saved
 
 
+# -- every waiting post at once (dtr_approve) ------------------------------------------------
+
+def undecided(row):
+    """A waiting post's suggestions that don't start selected and that neither you nor New tags decided:
+    what "Add where suggested" adds on top of what the post shows."""
+    return [c for c in row.chips if c.suggested and not c.on and not c.decided and not c.disabled]
+
+
+@dataclass
+class BulkApproval:
+    """What approving every post waiting for review adds, or would add."""
+    where_suggested: bool
+    posts: int = 0                                          # approved, or would be
+    errors: int = 0                                         # left alone: their suggestion failed
+    as_shown: Counter = field(default_factory=Counter)      # {source: tags} selected as each post shows now
+    extra: Counter = field(default_factory=Counter)         # {source: tags} "where suggested" adds on top
+    nothing: int = 0                                        # posts that get no tag and lose none
+    waiting: Counter = field(default_factory=Counter)       # {new tag name: posts}, undecided in New tags
+    waiting_posts: int = 0                                  # posts Apply tags holds back for those
+    stale: Counter = field(default_factory=Counter)         # {reason: posts}, approved all the same
+
+
+def approve_all(site, *, where_suggested=False, user=None, commit=False, engine=None, inbox=None):
+    """Approve every post waiting for review, each as it shows now, like "Save and approve" on a group page.
+
+    With where_suggested, every suggestion nobody has decided is added too, as "Add where suggested" for every
+    line would. Decisions you made on a post stay. Posts whose suggestion failed are left alone. Without
+    commit, nothing is saved: it only counts. All or nothing: one transaction."""
+    engine = engine or Engine(site)
+    inbox = inbox or Inbox(site, engine.rules)
+    result = BulkApproval(where_suggested=where_suggested)
+    posts = with_row_data(to_review(WPPost.objects.filter(site=site)).order_by('pk'))
+    with transaction.atomic(using='ai_lab'):
+        for row in build_rows(posts, engine, inbox):
+            if row.status == 'error':
+                result.errors += 1
+                continue
+            extra = undecided(row)
+            picked = [c for c in row.chips if c.on] + (extra if where_suggested else [])
+            pending = {c.name for c in picked if c.new_state == 'proposed'}
+            result.posts += 1
+            result.as_shown.update(c.source for c in row.chips if c.on)
+            result.extra.update(c.source for c in extra)
+            result.nothing += not picked and not row.removes
+            result.waiting.update(pending)
+            result.waiting_posts += bool(pending)
+            result.stale.update(row.stale)
+            if commit:
+                approve_as_shown(row, inbox, user=user, also=extra if where_suggested else ())
+    return result
+
+
 # -- the inbox's list ---------------------------------------------------------------------
 
 @dataclass
@@ -631,6 +695,8 @@ def proposals(site, inbox):
         if not name:
             return
         key = normalize(name)
+        if key not in inbox.decisions and inbox.made_since(TagRef(None, name)):
+            return                                  # a tag with this name exists now: nothing to decide
         proposal = found.get(key)
         if proposal is None:
             proposal = found[key] = Proposal(key, decision=inbox.decisions.get(key),

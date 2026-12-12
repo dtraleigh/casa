@@ -1,0 +1,183 @@
+{% extends 'ai_lab_dtraleigh/base.html' %}
+
+{% block dtr_title %}Apply tags{% endblock %}
+
+{% block extra_css %}
+<style>
+    .chip { display: inline-block; border-radius: 1rem; padding: 0 .5rem; margin: 0 .25rem .25rem 0; font-size: .8rem;
+            border: 1px solid transparent; }
+    .chip-have { border-color: var(--bs-border-color); }
+    .chip-add { background: var(--bs-success-bg-subtle); color: var(--bs-success-text-emphasis); }
+    .chip-new { border: 1px dashed var(--bs-success); }
+    .chip-remove { background: var(--bs-danger-bg-subtle); color: var(--bs-danger-text-emphasis); text-decoration: line-through; }
+    .apply-figure { font-size: 1.5rem; font-weight: 600; line-height: 1.1; }
+    .apply-table td { vertical-align: top; }
+    .apply-table .col-title { min-width: 14rem; }
+</style>
+{% endblock %}
+
+{% block dtr_content %}
+{% include 'ai_lab_dtraleigh/tags/_nav.html' %}
+
+<h1 class="h3 mb-1">Apply tags to {{ site.name }}
+    {% if site.is_live %}<span class="badge text-bg-danger align-middle fs-6">LIVE</span>{% else %}<span class="badge text-bg-info align-middle fs-6">DEV</span>{% endif %}
+</h1>
+<p class="small text-body-secondary">
+    This writes the posts you approved on Review and Groups. Just before each post is written, casa reads its tags
+    again from WordPress and keeps any added there since the last sync: its tags become what it has, plus what you
+    added, minus what you removed. New tags are created first. A <strong>dry run</strong> reads WordPress and records
+    what it would send, but sends nothing. Each run is one batch in the
+    <a href="{% url 'ai_lab_dtraleigh:changes' %}">change log</a>, where you can undo one post or the whole batch.
+</p>
+
+{% if only %}
+    <div class="alert alert-info py-2 small">Showing one post only. <a href="{% url 'ai_lab_dtraleigh:apply_tags' %}">Show every approved post</a>.</div>
+{% endif %}
+
+{% if view.stopped %}
+    <div class="alert alert-warning small">
+        <strong>Stopped part-way.</strong> Finish or undo {{ view.stopped|length|pluralize:"this batch,these batches" }} first.
+        {% if view.busy %}Its {{ view.busy|length }} post{{ view.busy|length|pluralize }} still to write {{ view.busy|length|pluralize:"is,are" }} left out below.{% endif %}
+        <ul class="mb-0">
+            {% for b in view.stopped %}<li><a href="{% url 'ai_lab_dtraleigh:batch' b.pk %}">#{{ b.pk }} {{ b.label }}</a> ({{ b.get_status_display|lower }}{% if b.error %}: {{ b.error|truncatechars:100 }}{% endif %})</li>{% endfor %}
+        </ul>
+    </div>
+{% endif %}
+
+{% if site.is_live %}
+    {% if snapshot %}
+        <div class="small border rounded p-2 mb-3">
+            <i class="bi bi-archive me-1" aria-hidden="true"></i>
+            Latest snapshot of live: <code>{{ snapshot.0.name }}</code>, saved {{ snapshot.1|date:"Y-m-d H:i" }}.
+            Take a fresh one before a big run: <code>python manage.py dtr_snapshot --site live</code>.
+        </div>
+    {% else %}
+        <div class="alert alert-warning small py-2">
+            <i class="bi bi-archive me-1" aria-hidden="true"></i>
+            <strong>No snapshot of live found.</strong> Before the first write, run
+            <code>python manage.py dtr_snapshot --site live</code>. If ever needed,
+            <code>dtr_apply --site live --restore &lt;file&gt;</code> puts every post's tags back from it.
+        </div>
+    {% endif %}
+{% endif %}
+
+<div class="row g-2 mb-3">
+    <div class="col-12 col-md-4">
+        <div class="border rounded p-2 h-100">
+            <div class="apply-figure">{{ view.ready|length }}</div>
+            <div class="small">post{{ view.ready|length|pluralize }} ready to write</div>
+            <div class="small text-body-secondary">
+                {{ view.adds }} tag{{ view.adds|pluralize }} to add, {{ view.removes }} to remove{% if view.new_tags %}, {{ view.new_tags|length }} new tag{{ view.new_tags|length|pluralize }} to create{% endif %}.
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4">
+        <div class="border rounded p-2 h-100">
+            <div class="apply-figure">{{ view.waiting|length }}</div>
+            <div class="small">waiting for <a href="{% url 'ai_lab_dtraleigh:newtags' %}">New tags</a></div>
+            <div class="small text-body-secondary">
+                {% if view.waiting %}They use a new tag you haven't decided yet:
+                    {% for name, n in view.waiting_names|slice:":5" %}{{ name }} ({{ n }}){% if not forloop.last %}, {% endif %}{% endfor %}{% if view.waiting_names|length > 5 %}&hellip;{% endif %}.
+                {% else %}None.{% endif %}
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4">
+        <div class="border rounded p-2 h-100">
+            <div class="apply-figure">{{ view.nothing|length }}</div>
+            <div class="small">approved with nothing to write</div>
+            <div class="small text-body-secondary">They stay approved, so a new tag you approve later in New tags still reaches them.</div>
+        </div>
+    </div>
+</div>
+
+{% if view.ready %}
+<form method="post" class="card mb-3" id="apply-form">
+    {% csrf_token %}
+    {% if only %}<input type="hidden" name="post" value="{{ only.0 }}">{% endif %}
+    <div class="card-body">
+        <div class="d-flex flex-wrap align-items-end gap-2">
+            <div>
+                <label class="form-label small mb-0" for="limit">How many posts</label>
+                <input type="number" min="1" max="{{ view.ready|length }}" name="limit" id="limit"
+                       class="form-control form-control-sm" style="width: 9rem;" placeholder="all {{ view.ready|length }}">
+            </div>
+            <button type="submit" name="mode" value="dry_run" class="btn btn-sm btn-outline-primary">Dry run</button>
+            {% if writes_enabled %}
+                <button type="submit" name="mode" value="apply" class="btn btn-sm btn-danger"
+                        onclick="return confirm('Write tags to ' + (document.getElementById('limit').value || '{{ view.ready|length }}') + ' post(s) on {{ site.name|escapejs }}?');">
+                    Apply to {{ site.name }}
+                </button>
+            {% else %}
+                <span class="small text-body-secondary">Dry run only: writes are off (DTR_WP_WRITES_ENABLED=False).</span>
+            {% endif %}
+        </div>
+        <p class="small text-body-secondary mb-0 mt-2">
+            Posts are taken in the order below: fewest tags first, then in the order you approved them. For a first run,
+            try 10. Writes go out about one a second, so {{ view.ready|length }} post{{ view.ready|length|pluralize }}
+            take{{ view.ready|length|pluralize:"s," }} about {{ minutes }} minute{{ minutes|pluralize }}; keep the change log
+            open while it runs. <code>dtr_apply --site {{ site.key }} --enrich</code> does the same from the shell.
+        </p>
+    </div>
+</form>
+{% elif not view.waiting and not view.busy %}
+    <p class="text-body-secondary">Nothing is ready to write. Approve posts on <a href="{% url 'ai_lab_dtraleigh:review' %}">Review</a> or <a href="{% url 'ai_lab_dtraleigh:groups' %}">Groups</a> first.</p>
+{% endif %}
+
+<details class="border rounded p-2 small mb-3">
+    <summary>Things to know before writing</summary>
+    <ul class="mb-0 mt-2">
+        <li><strong>Modified dates change.</strong> WordPress sets a post's "last modified" date whenever its tags change.</li>
+        <li><strong>Posts open in the editor.</strong> If a post is open in the WordPress editor while its tags change here, reload the editor before saving there, or it may save its old tags back.</li>
+        <li><strong>New tags get their own page</strong> at <code>/tag/&lt;name&gt;/</code>.</li>
+        <li><strong>Undo.</strong> Each batch in the change log can be undone whole, or one post at a time. Undoing a post puts its review back to "approved".</li>
+        <li><strong>Changed your mind after queueing?</strong> A post whose decision changed after its batch was planned is left alone, with a note.</li>
+        <li><strong>Suggestions stay current.</strong> When a batch finishes, the changed posts' suggestions are re-applied to their new tags (no model calls).</li>
+    </ul>
+</details>
+
+{% if view.new_tags %}
+<h2 class="h6">New tags to create</h2>
+<p class="small">
+    {% for name, n in view.new_tags %}<span class="chip chip-add chip-new">{{ name }} <span class="text-body-secondary">({{ n }})</span></span>{% endfor %}
+</p>
+{% endif %}
+
+{% if preview %}
+<h2 class="h6">What would be written{% if more %}: the first {{ preview|length }} of {{ view.ready|length }}{% endif %}</h2>
+<div class="table-responsive">
+    <table class="table table-sm apply-table">
+        <thead><tr><th scope="col">Post</th><th scope="col">Has now</th><th scope="col">Adds</th><th scope="col">Removes</th></tr></thead>
+        <tbody>
+        {% for plan in preview %}
+            <tr>
+                <td class="col-title">
+                    <a href="{% url 'ai_lab_dtraleigh:post' plan.post.pk %}">{{ plan.post.title|default:"(no title)" }}</a>
+                    <a href="{{ plan.post.link }}" target="_blank" rel="noopener" class="ms-1 text-body-secondary" title="View on the site"
+                       aria-label="View post {{ plan.post.wp_id }} on the site"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>
+                    <div class="small text-body-secondary">{% if plan.post.date_gmt %}{{ plan.post.date_gmt|date:"Y-m-d" }} &middot; {% endif %}approved {{ plan.review.decided_at|date:"Y-m-d" }}</div>
+                </td>
+                <td>{% for t in plan.post.tags.all %}<span class="chip chip-have">{{ t.name }}</span>{% empty %}<span class="small text-body-secondary">none</span>{% endfor %}</td>
+                <td>{% for r in plan.add %}<span class="chip chip-add{% if r.is_new %} chip-new{% endif %}">+ {{ r.name }}{% if r.is_new %} <em>(new)</em>{% endif %}</span>{% empty %}<span class="small text-body-secondary">&mdash;</span>{% endfor %}</td>
+                <td>{% for t in plan.remove %}<span class="chip chip-remove">{{ t.name }}</span>{% empty %}<span class="small text-body-secondary">&mdash;</span>{% endfor %}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% if more %}<p class="small text-body-secondary">And {{ more }} more, in the same order.</p>{% endif %}
+{% endif %}
+
+{% if view.waiting %}
+<details class="mb-3">
+    <summary class="h6 d-inline">Waiting for New tags ({{ view.waiting|length }})</summary>
+    <p class="small text-body-secondary mt-2">These posts use a new tag that waits for a decision. Decide it in
+        <a href="{% url 'ai_lab_dtraleigh:newtags' %}">New tags</a> and they move up to "ready".</p>
+    <ul class="small">
+        {% for plan in view.waiting|slice:":100" %}
+            <li><a href="{% url 'ai_lab_dtraleigh:post' plan.post.pk %}">{{ plan.post.title|default:"(no title)" }}</a>: waits for {{ plan.waiting|join:", " }}</li>
+        {% endfor %}
+    </ul>
+</details>
+{% endif %}
+{% endblock %}

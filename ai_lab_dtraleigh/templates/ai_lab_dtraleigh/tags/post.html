@@ -111,12 +111,25 @@
         <h2 class="h6">Review
             {% if row.status == 'approved' %}<span class="badge text-bg-success">Approved</span>
             {% elif row.status == 'skipped' %}<span class="badge text-bg-secondary">Skipped</span>
-            {% elif row.status == 'applied' %}<span class="badge text-bg-info">Applied</span>
+            {% elif row.status == 'applied' %}<span class="badge text-bg-info">Applied {{ row.review.applied_at|date:"Y-m-d" }}</span>
             {% elif row.status == 'none' %}<span class="badge text-bg-light border">No suggestion yet</span>
             {% else %}<span class="badge text-bg-light border">To review</span>{% endif %}
         </h2>
         {% if row.review and row.review.decided_at %}<p class="small text-body-secondary mb-1">Last decided by {{ row.review.decided_by_username|default:"?" }}, {{ row.review.decided_at|date:"Y-m-d H:i" }}.</p>{% endif %}
-        {% if row.status != 'skipped' %}
+        {% if row.status == 'applied' %}
+        <p class="small mb-1">Its tags were written to WordPress{% if applied_change %} in
+            <a href="{% url 'ai_lab_dtraleigh:batch' applied_change.batch.pk %}">batch #{{ applied_change.batch.pk }}</a>{% endif %}.
+            To add more, reopen it on Review, change it and approve it again.</p>
+        {% if applied_change %}
+        <form method="post" action="{% url 'ai_lab_dtraleigh:batch_undo' applied_change.batch.pk %}" class="mb-2">
+            {% csrf_token %}
+            <input type="hidden" name="change" value="{{ applied_change.pk }}">
+            <button type="submit" name="mode" value="{% if writes_enabled %}apply{% else %}dry_run{% endif %}" class="btn btn-sm btn-outline-danger"
+                    title="Plans an undo of just this post: you check it, then run it. Its review goes back to approved.">
+                {% if writes_enabled %}Undo this post&hellip;{% else %}Dry-run undoing this post{% endif %}</button>
+        </form>
+        {% endif %}
+        {% elif row.status != 'skipped' %}
         <div class="small"><strong>Would add:</strong>
             {% for t in row.adds %}{{ t.name }}{% if t.wp_id is None %} <em>(new)</em>{% endif %}{% if not forloop.last %}, {% endif %}{% empty %}nothing{% endfor %}</div>
         {% if row.removes %}<div class="small"><strong>Would remove:</strong> {% for t in row.removes %}{{ t.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</div>{% endif %}
@@ -124,8 +137,10 @@
         {% if row.pending_new %}<div class="small text-body-secondary">{{ row.pending_new|length }} new tag(s) wait for a decision in <a href="{% url 'ai_lab_dtraleigh:newtags' %}">New tags</a>.</div>{% endif %}
         {% if row.new_since %}<div class="small text-warning-emphasis">{{ row.new_since|length }} suggestion(s) came after you approved and aren't added: {% for c in row.new_since %}{{ c.name }}{% if not forloop.last %}, {% endif %}{% endfor %}.</div>{% endif %}
         <p class="small text-body-secondary mt-2 mb-1">{% if row.status == 'open' or row.status == 'none' or row.status == 'error' %}"Would add" is what approving it as it shows now would add.{% endif %}
-            Nothing is written to WordPress until Phase 5.</p>
+            {% if row.status == 'approved' %}{% if ready_to_apply %}It is ready for Apply tags.{% elif row.pending_new %}It waits for New tags.{% else %}There is nothing to write for it yet.{% endif %}
+            {% elif row.status != 'applied' %}Approved posts are written to WordPress from Apply tags.{% endif %}</p>
         <a class="btn btn-sm btn-outline-primary" href="{% url 'ai_lab_dtraleigh:review' %}?post={{ post.pk }}&amp;review=all">Review it</a>
+        {% if ready_to_apply %}<a class="btn btn-sm btn-outline-success" href="{% url 'ai_lab_dtraleigh:apply_tags' %}?post={{ post.pk }}">Apply this post</a>{% endif %}
     </div>
 </div>
 <form method="post" class="card">

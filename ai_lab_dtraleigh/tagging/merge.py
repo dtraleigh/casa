@@ -81,7 +81,7 @@ def _propose(site, found_by, group, *, final_name=None, reason=''):
             'found_by': found_by,
             'tag_wp_ids': sorted(t.wp_id for t in group),
             'keeper_wp_id': keeper.wp_id,
-            'final_name': final_name or duplicates.suggested_name(keeper),
+            'final_name': final_name or keeper.name,
             'reason': reason,
         },
     )
@@ -106,7 +106,10 @@ def propose_conversions(site):
 
 
 def find_candidates(site, *, model_hints=False, complete=None):
-    """Propose duplicate groups, renames and category conversions. Returns {kind: number new}."""
+    """Propose duplicate groups, renames and category conversions. Returns {kind: number new}.
+
+    Lowercase names aren't proposed for renaming: case doesn't matter to WordPress.
+    """
     tags = list(WPTag.objects.filter(site=site))
     found = Counter()
     for group in duplicates.find_exact_groups(tags):
@@ -122,10 +125,6 @@ def find_candidates(site, *, model_hints=False, complete=None):
     # A tag in an open duplicate group gets its final name from that group.
     grouped = {i for m in TagMerge.objects.filter(site=site, status__in=OPEN_STATUSES)
                for i in m.tag_wp_ids if len(m.tag_wp_ids) > 1}
-    for tag in tags:
-        if duplicates.is_lowercase(tag.name) and tag.wp_id not in grouped:
-            found[TagMerge.CASE] += _propose(site, TagMerge.CASE, [tag], final_name=duplicates.title_case(tag.name),
-                                             reason='The name is all lowercase.')
     names = {t.name.lower(): t for t in tags}
     for old, new in PLANNED_RENAMES:
         tag = names.get(old.lower())

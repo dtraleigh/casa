@@ -1,6 +1,6 @@
 # DTRaleigh AI Tools — Planning Doc
 
-**Status:** Revision 11 (2026-11-27).
+**Status:** Revision 13 (2026-12-11).
 - **Phase 0 is done** on dev and live: the plugin, the `casa-tagger` account and the application passwords are set up.
 - **Phase 1 is done**, deployed to emo-server on 2026-11-24:
   - `dtr_wp_check` passes on dev and live;
@@ -30,11 +30,17 @@
     - changes that alter the prompt (Guidance rules, district descriptions, adding a district) ask before saving;
     - every change says afterwards what it made stale;
     - Apply flags merges that rename a district's tag.
-- **Phase 4 is built (2026-11-27), not deployed yet.** It writes nothing to WordPress. See "As built" under Phase 4.
+- **Phase 4 is deployed**, and its tests pass on the server. It writes nothing to WordPress. See "As built" and its sign-off checklist under Phase 4.
   - **Three new tabs** under "Review tags": 7 New tags (the inbox), 8 Groups and 9 Review (the keyboard table), plus Stats.
   - **Decisions are saved per post** (`Review`) and per new name (`NewTag`), apart from the suggestions, so regenerating and re-applying keep them.
-  - **One new migration**, `0005_review_and_new_tags`. The 184 tests pass locally (173 app, 11 core).
-- **Phase 5 waits for your go.**
+- **Phase 5 is built (2026-12-06), not deployed yet.** See "As built" under Phase 5.
+  - **A new tab, 10 Apply tags:** dry-run the approved posts, then write them, all or the first N. Each run is one batch in the change log.
+  - **Undo one post or a whole run.** Undoing puts the post's review back to "approved". A run can also be stopped part-way for good.
+  - **`dtr_apply`** gains `--enrich` (with `--limit`), `--undo N --post ID` and `--restore <snapshot>`.
+  - **Two new migrations:** `0006_apply_tags` (choices only) and `0007_drop_capitalization_proposals` (below). The 205 tests pass locally (194 app, 11 core).
+- **Cleanup no longer proposes capitalization renames** (2026-12-06, your decision). WordPress treats "hotels" and "Hotels" as one tag at one address, and the theme shows tag names in capitals, so case alone isn't worth a rename. A merge's final name now starts as the kept tag's own name. Migration 0007 removes the capitalization proposals still waiting for a decision; approved, applied and dismissed ones stay. See "Deciding" under Phase 2.
+- **Approving everything at once (2026-12-11):** a new command, `dtr_approve`, approves every post still to review in one go, as shown or with `--where-suggested` ("Add where suggested" on every line of every group). It only counts unless `--commit`, and writes only to casa. See "As built" under Phase 5.
+- **Phase 6 is deferred** (2026-12-11, your decision): the Tag Enrichment flow already covers unpublished posts. The project closes here for now.
 - Revision 2 added your first answers: duplicates are merged before enrichment, districts follow the Downtown Raleigh Alliance (DRA), WordPress gets a custom role plugin, modified dates may change, suggestions may run overnight, and dtraleigh.com is the only site.
 - Revision 3: district tags are named "… District", a post can have several districts, redirects are dropped, and the role of categories is under discussion.
 - Revision 4: all questions are answered.
@@ -48,6 +54,8 @@
 - Revision 5: the role plugin is written (`ai_lab_dtraleigh/wordpress/mu-plugin/casa-tagger.php`). Beyond the role, it allows the account to sign in only with an application password, limits its REST API use to tag and category changes, and protects post content during tag-only updates (see 0.2).
 - Revision 10 (2026-11-27): Phase 3 is signed off, the live cleanup is done, and "golden set" is renamed "answer key".
 - Revision 11 (2026-11-27): Phase 4 is built: the New tags inbox, group review, the keyboard Review table and the Stats page.
+- Revision 12 (2026-12-06): Phase 4 is deployed, and Phase 5 is built: the Apply tags tab, per-post undo, stopping a run, and restoring from a snapshot. Cleanup no longer proposes capitalization renames.
+- Revision 13 (2026-12-11): `dtr_approve` approves every post still to review at once. Phase 6 is deferred, and the project closes here for now.
 
 **Where:** casa, in a new Django app `ai_lab_dtraleigh` mounted at `/dtraleigh/`
 **First tool:** Tag Enrichment for dtraleigh.com (WordPress)
@@ -58,9 +66,9 @@
 | 1 | DTRaleigh AI Tools section, WordPress connection, read-only sync and posts table | No | Done (deployed 2026-11-24) |
 | 2 | Tag cleanup: merge duplicates, fix names, carry out the categories decision. Also builds the safe write path (dry-run, change log, undo). | Yes | Done: signed off 2026-11-24, and the live cleanup ran on 2026-11-27 |
 | 3 | Rules (including districts) and the suggestion engine | No | Done: signed off on 2026-11-27 at 79% precision and 55% recall |
-| 4 | Review workflow: table, groups, new-tag inbox, keyboard | No | Built 2026-11-27, not deployed yet |
-| 5 | Apply enrichment to WordPress | Yes | Not started |
-| 6 | Pre-publish helper for drafts | Yes | Not started |
+| 4 | Review workflow: table, groups, new-tag inbox, keyboard | No | Deployed |
+| 5 | Apply enrichment to WordPress | Yes | Built 2026-12-06, not deployed yet |
+| 6 | Pre-publish helper for drafts | Yes | Deferred (2026-12-11) |
 
 ---
 
@@ -161,6 +169,7 @@ ai_lab_dtraleigh/
 │       ├── group.html          # one group: each suggestion with counts, decided once
 │       ├── review.html         # the keyboard review table (_review_row.html is one row)
 │       ├── stats.html          # how often you kept each source's and rule's suggestions
+│       ├── apply_tags.html     # Apply tags: dry-run the approved posts, then write them
 │       ├── rules.html          # rules editor
 │       ├── districts.html      # map place tags to districts in bulk
 │       ├── apply.html          # dry-run preview, then confirm
@@ -174,6 +183,7 @@ ai_lab_dtraleigh/
 ├── views_suggest.py            # Phase 3 pages: rules, districts, one post
 ├── views_guide.py              # the Guide tab, and the banner's "Re-apply rules" button
 ├── views_review.py             # Phase 4 pages: New tags, Groups, Review, Stats
+├── views_apply.py              # Phase 5: the Apply tags page
 ├── templatetags/dtr_nav.py     # tab order and step text, in one place
 ├── urls.py                     # /dtraleigh/
 ├── tools.py                    # list of tools shown on the landing page
@@ -195,6 +205,7 @@ ai_lab_dtraleigh/
 │   ├── districts.py            # sets up the Districts group; guesses districts for place tags
 │   ├── evaluate.py             # scores suggestions against the answer key
 │   ├── review.py               # review decisions: what ends up on a post, groups, the inbox, the Stats figures
+│   ├── enrich.py               # Phase 5: which approved posts are ready, their batches, and restoring a snapshot
 │   └── apply.py                # runs batches (write, log), and undo
 └── management/commands/
     ├── dtr_wp_check.py         # verify credentials and permissions
@@ -202,7 +213,7 @@ ai_lab_dtraleigh/
     ├── dtr_find_duplicates.py  # "Find candidates" from the shell (for the slow model pass)
     ├── dtr_suggest.py          # bulk suggestions (run overnight in tmux)
     ├── dtr_districts.py        # --setup the districts; --guess districts for place tags
-    ├── dtr_apply.py            # dry-run by default; --commit to write; --undo
+    ├── dtr_apply.py            # dry-run by default; --commit to write; --enrich, --undo (--post), --restore
     ├── dtr_snapshot.py         # export every post's tags to JSON
     └── dtr_eval.py             # score suggestions against hand-tagged posts
 ```
@@ -221,7 +232,7 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 | `WPTag` | site, WordPress tag ID, name, slug, description, post count |
 | `WPCategory` | the same fields for categories, plus the parent category. Added in Phase 1, so the posts table can show category names and filter by them. |
 | `WPPost` | site, WordPress post ID, title, status, published and modified dates, link, categories and tags (as links to `WPCategory` and `WPTag`), raw content, plain text, content hash, enrichment status. The raw content is kept so the plain text can be rebuilt without another sync, for example when Phase 3 adds alt text. Enrichment status arrives with suggestions in Phase 3. |
-| `TagMerge` | site, the tag to keep, the tags to fold into it, its final name, how the group was found (exact match, typo, model hint, manual, capitalization, rename), status (to review, later, approved, not duplicates, applied, undone). A group of one tag is a rename. Tags are stored as WordPress IDs, so the record outlives the tags a merge deletes. |
+| `TagMerge` | site, the tag to keep, the tags to fold into it, its final name, how the group was found (exact match, typo, model hint, manual, capitalization (no longer proposed), rename), status (to review, later, approved, not duplicates, applied, undone). A group of one tag is a rename. Tags are stored as WordPress IDs, so the record outlives the tags a merge deletes. |
 | `CategoryConversion` | site, the category, the tag it becomes, the fallback category for posts left with none, status. Added in Phase 2. |
 | `TagRule` | rule type (implies, alias, never, guidance), source tag or phrase, target tag, text, active flag, notes, and the merge batch that created it. Phase 2 creates only aliases. |
 | `TagGroup`, `TagGroupMember` | a group such as "Districts", with its description and a maximum per post (empty for no limit). Each member has its own description and points at its tag by WordPress ID, or by name until the tag exists. `Capital District` points at the `Government District` tag until Phase 2 renames it. |
@@ -229,9 +240,9 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 | `Suggestion` | post, whether it's the current one, status (suggested or error; the review status is on `Review`), model, prompt version, the hashes for stale checks (the post's content and tags, the rules, the prompt), prompt, raw output, the names it left out and why, error, time taken, who made it |
 | `SuggestedTag` | suggestion, tag (or a new tag's name), kind (an addition, or a flag on an existing tag), source, reason, tag group, selected flag |
 | `GoldenPost` | a post you tagged by hand: its tags when you marked it, the full set it should have, and any new tag names. It is a separate record rather than a flag on a suggestion, so the answer survives regenerating. Merges and their undos keep its tag IDs up to date. Added in Phase 3. |
-| `Review` | one per post: status (to review, approved, skipped, applied), the tags to add, the suggestions turned down, the current tags to remove, the post's tags when decided, the suggestion reviewed, and a copy of what it offered (for Stats). Tags are `{"id", "name"}` entries, with `id` null for a new tag. Kept apart from `Suggestion` so regenerating keeps it; merges and their undos keep its tag IDs up to date. Added in Phase 4. |
+| `Review` | one per post: status (to review, approved, skipped, applied, with the date applied), the tags to add, the suggestions turned down, the current tags to remove, the post's tags when decided, the suggestion reviewed, and a copy of what it offered (for Stats). Tags are `{"id", "name"}` entries, with `id` null for a new tag. Kept apart from `Suggestion` so regenerating keeps it; merges and their undos keep its tag IDs up to date. Added in Phase 4. |
 | `NewTag` | one decision per proposed new tag name (normalized like duplicates): approved (with its final name), merged into an existing tag, or rejected. A row exists only once decided. Added in Phase 4. |
-| `ChangeBatch`, `Change` | per batch: who, when, site, dry-run flag, status, and the batch it undoes, if any. Per change: its type (a post's tags and categories, tag create, tag rename, tag delete, category create, category delete), what it was meant to do, the state before and after, and when it was undone. A post's tags and categories change in one request, so they share one change. |
+| `ChangeBatch`, `Change` | per batch: its kind (merge, rename, category, apply tags, restore, undo, write test), who, when, site, dry-run flag, status, and the batch it undoes, if any. Per change: its type (a post's tags and categories, tag create, tag rename, tag delete, category create, category delete), what it was meant to do, the state before and after, and when it was undone. A post's tags and categories change in one request, so they share one change. An Apply tags change also records the post's review and when it was decided, so a decision changed after planning is left alone; one post's change can be undone on its own. |
 
 ### URL layout
 
@@ -251,6 +262,7 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 | GET | `/dtraleigh/tags/review/<id>/row/` | One row, after regenerating |
 | POST | `/dtraleigh/tags/review/reapply/` | Re-apply the rules to the ticked posts |
 | GET | `/dtraleigh/tags/stats/` | How often you kept each source's and each Implies rule's suggestions |
+| GET/POST | `/dtraleigh/tags/apply-tags/` (`?post=<id>` for one post) | Apply tags: what the approved posts would write; dry run, or apply all or the first N |
 | GET/POST | `/dtraleigh/tags/rules/` | Rules editor |
 | GET/POST | `/dtraleigh/tags/districts/` | Describe the districts; map place tags to districts in bulk |
 | POST | `/dtraleigh/tags/districts/guess/` | One model call of district guesses (25 tags). The page calls it until none are left. |
@@ -261,7 +273,8 @@ All models live in the `ai_lab` database. `auth.User` lives in `default` and for
 | GET | `/dtraleigh/tags/changes/` | Change log |
 | GET | `/dtraleigh/tags/changes/<batch>/` | One batch: every change, before and after |
 | POST | `/dtraleigh/tags/changes/<batch>/run/` | Run about 20 seconds of a batch. The page calls it until the batch is done. |
-| POST | `/dtraleigh/tags/changes/<batch>/undo/` | Plan an undo of a batch, as a new batch to check and then run |
+| POST | `/dtraleigh/tags/changes/<batch>/undo/` | Plan an undo of a batch (or, with `change`, of one post of it), as a new batch to check and then run |
+| POST | `/dtraleigh/tags/changes/<batch>/stop/` | Stop an Apply tags or restore batch for good: what it hasn't sent is left out |
 | GET/POST | `/dtraleigh/tags/draft/` | Pre-publish helper |
 
 Every page requires login **and** staff status, because casa.leoandjen.com is reachable from the internet. Every request that changes something is a POST with a CSRF token.
@@ -535,7 +548,7 @@ What ships:
 | **Model hint.** One pass in which the local model reads the full tag list, with each tag's post count, and proposes "these look like the same thing". Post titles were left out, because they don't fit in the 8K context alongside 637 tag names. Run it with "Also ask the model" or `dtr_find_duplicates --model`. | `RUS Bus` / `Raleigh Union Station Bus Facility`, `Dix Park` / `Dorothea Dix` | Low. Every one needs your judgment. Not yet tried against Ollama. |
 | **Manual.** You pick any tags and merge them. | | — |
 
-"Find candidates" also lists the capitalization renames, the two district renames and the ten categories to convert. A group, rename or category is listed only once, so whatever you decide about it sticks.
+"Find candidates" also lists the two district renames and the ten categories to convert (until 2026-12-06 it also listed capitalization renames; see below). A group, rename or category is listed only once, so whatever you decide about it sticks.
 
 Each group shows every tag with its post count, a few sample post titles, and how often the tags appear on the same posts. Tags that often appear together are probably related rather than duplicates.
 
@@ -548,6 +561,8 @@ For each group you can:
 - **Later.**
 
 Separately, a **capitalization list** proposes title-case names for the 68 lowercase tags. You edit the names and approve them in bulk. A tag that is in an open duplicate group is left off the list, because the group's final name covers it, so live shows 60.
+
+**Changed 2026-12-06:** the capitalization list is dropped. WordPress treats "hotels" and "Hotels" as the same tag (both addresses show the same posts), and the theme shows tag names in capitals, so only the tag archive's browser title shows the stored case. Find candidates no longer proposes capitalization renames, and a merge's final name starts as the kept tag's own name instead of a title-cased one, so a merge doesn't also rename it unless you type another name. Matching stays case-insensitive everywhere. "Rename another tag" can still change case if you want to.
 
 A tag can be in only one approved group at a time. Approving a second group that shares a tag is refused.
 
@@ -623,7 +638,7 @@ Each conversion uses the same preview → confirm → log → undo path as a mer
 
 - every exact-match group is merged or dismissed on live;
 - the typo and model-hint groups have been reviewed;
-- the capitalization list is applied;
+- ~~the capitalization list is applied~~ (dropped on 2026-12-06);
 - the 10 dormant categories are tags, and only the 7 kept categories remain;
 - the district renames are done (`Government District` → `Capital District`, `Glenwood South` → `Glenwood South District`; see Phase 3);
 - the change log shows every step, and undoing one merge on dev restored it completely.
@@ -1161,9 +1176,62 @@ As a backup to the change log, `dtr_snapshot` exports every post's tag list (and
 
 **Done when** the live rollout in the Testing section is under way without surprises.
 
+### As built (2026-12-06)
+
+A new tab, **10 Apply tags**, after Review. The Change log (step 4) holds its batches next to the cleanup's.
+
+| Part | What it does |
+|---|---|
+| The page | Three figures: posts **ready to write** (tags to add and remove, new tags to create), posts **waiting for New tags** (a selected new tag is undecided) and posts **approved with nothing to write**. Then "How many posts" (empty for all), **Dry run** and **Apply** (only with writes on, and it asks first), and a preview of the first 200 posts. On live it shows the newest snapshot, or warns that there's none. `?post=<id>` limits it to one post; a post's page links there with "Apply this post". |
+| Order | Fewest tags first, then the order you approved them, so untagged posts go first. |
+| A run | One batch: new tags first, once each (an existing tag of the same name is used), then each post: its tags are read again, then `(current − removed) + added`. The client now sends at most one write a second. |
+| As each post lands | Its review becomes **applied**, with the date. Its suggestion is re-applied to its new tags (no model call), so applying doesn't leave hundreds of suggestions stale. |
+| Safety | A post whose decision changed after the batch was planned (reopened, skipped or approved again) is left alone, with a note. An applied post can't be skipped; it's undone instead. |
+| Undo | **Undo this post** on its batch's page or its own page, or undo the whole batch (or "the rest"), which can also delete the new tags it created once no post uses them. Undoing puts the review back to **approved**. |
+| Stopping | **Stop: don't send the rest** finishes a batch part-way; the posts it didn't reach stay approved. Without it, a half-run batch's posts aren't offered again until it's finished or undone. |
+| `dtr_approve` (added 2026-12-11) | Approves every post still to review at once, like "Save and approve all" on every Groups page. As shown by default; `--where-suggested` also adds every suggestion nobody decided (mentions, held model picks, new tags). Counts per source unless `--commit`. Your own decisions and New tags rejections stay; posts whose suggestion failed are left alone. |
+| `dtr_apply` | `--enrich [--limit N]`, `--undo N --post WP_ID`, and `--restore FILE [--post WP_ID]`, all dry runs unless `--commit`. A restore sets each post's tags back to the snapshot's (tags only); a tag deleted since is found by its slug, and one that can't be found is listed and left out. |
+
+**Decisions made while building** (none changes what was planned for the site):
+
+- **All or nothing per post.** A post waits while one of its selected new tags is undecided in New tags, rather than being written in two parts.
+- **"Approved with nothing to write" stays approved,** so a new tag you approve later in New tags still reaches it, as Phase 4 promised.
+- **An applied post is closed to later New tags decisions.** They show as "new since you approved", like later suggestions. Applying records what New tags added on the post as your own choice, so the Stats page still counts it.
+- **A new name that a tag now has is that tag.** Once Apply tags creates "Food Hall" (or a tag a rule or district planned), other posts' suggestions treat it as an existing tag with nothing to decide. Creating a planned tag changes the rules, so the banner then offers "Re-apply rules" (seconds).
+
+**Checked locally:**
+
+- 205 tests pass (194 app, 11 core), including 21 new ones against the fake WordPress: writing, tags added in WordPress meanwhile, new and planned tags, dry runs, a decision changed after planning, undoing one post then the rest, keeping or deleting created tags, stopping part-way, the pages, and the command with `--restore`.
+- On a scratch database shaped like live (1,655 posts, 637 tags, 1,100 approved): the Apply tags page renders in 0.8 s (206 KB), and the other pages in 0.1–0.2 s.
+- The Guide's seven Mermaid diagrams parse.
+- Not checked: how the pages look (no browser), and anything against a real WordPress.
+
+### Deploying Phase 5
+
+1. **Deploy** with the usual server steps. There are two new migrations: `0006_apply_tags` only changes choices and help text, and `0007_drop_capitalization_proposals` is written by hand (makemigrations won't recreate it, so it has to arrive with the pull). It deletes the capitalization proposals still to review or put off for later:
+   1. `python manage.py makemigrations ai_lab_dtraleigh` (it should report no changes);
+   2. `python manage.py migrate ai_lab_dtraleigh --database=ai_lab`;
+   3. `python manage.py showmigrations ai_lab_dtraleigh --database=ai_lab` should show `[X] 0006_apply_tags` and `[X] 0007_drop_capitalization_proposals`;
+   4. `sudo systemctl restart gunicorn-casa`.
+2. **Run the tests:** `python manage.py test ai_lab_dtraleigh --keepdb`. Expect 200 tests, all OK.
+3. Writes stay off until the dev stage below.
+
+### Phase 5 sign-off checklist
+
+These follow rollout stages 4, 6 and 7 in the Testing section. Every step that writes needs your OK, as before.
+
+1. [ ] **Deploy and run the tests** (above).
+2. [ ] **Look at the pages:** Apply tags, a batch page with "Undo this post", and a post's Review card.
+3. [ ] **Dev, writes on:** approve 10–20 posts on dev, dry-run them on Apply tags, apply them, and check them on dev.dtraleigh.com. Undo one post from its page, apply it again, then undo the batch. Turn writes off and restart gunicorn-casa.
+4. [ ] **Live pilot:** `python manage.py dtr_snapshot --site live`; turn writes on; on Apply tags, "How many posts" 10, dry run, then apply. Check the 10 posts on dtraleigh.com and their tag pages. Undo one post and apply it again.
+5. [ ] **Live rollout:** the rest in a few runs, untagged posts first (they come first anyway), then the big groups, then everything else. Take a snapshot before each day's runs. Turn writes off when you stop.
+6. [ ] **Commit** (you).
+
 ---
 
 ## Phase 6: Pre-publish helper (drafts)
+
+**Deferred on 2026-12-11** (your decision): the Tag Enrichment flow already works for unpublished posts, so this waits for a future round.
 
 **Goal:** get tag suggestions for a post before it is published.
 
@@ -1206,6 +1274,8 @@ The tests replace WordPress and Ollama with mocks. Every `TestCase` declares `da
 | `RuleEngineTests` | aliases; Implies rules, including chains; blocklist; group limits; rules hash and stale detection |
 | `SuggestionPipelineTests` | building the candidate list; dropping invented tags; not re-suggesting tags the post already has; assigning sources |
 | `ApplyTests` | the combining step keeps changes made in WordPress; posts with no change are skipped; undo restores the original tags; a dry run sends nothing |
+| `ApproveAllTests` | `dtr_approve`: a dry run saves nothing; as shown vs. where suggested; your decisions and New tags rejections stay; failed and finished posts are left alone |
+| `ApplyTagsTests`, `ApplyTagsPageTests`, `ApplyTagsCommandTests` (Phase 5) | which approved posts are ready; writing them; new and planned tags; a changed decision is left alone; undoing one post, then the rest; stopping part-way; the pages; `dtr_apply --enrich`, `--undo --post` and `--restore` |
 | `ViewTests` | login and staff status required; writes accepted only by POST |
 
 Run one class at a time, with `--keepdb`:

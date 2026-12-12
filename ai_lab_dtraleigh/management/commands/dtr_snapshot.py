@@ -9,15 +9,14 @@ the site as it is right now. Take one before each batch of writes to live.
 import json
 from pathlib import Path
 
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from ai_lab_dtraleigh.management.commands._site import add_site_argument, get_client, get_site
 from ai_lab_dtraleigh.wordpress.client import WordPressError
-from ai_lab_dtraleigh.wordpress.sync import fetch_snapshot
+from ai_lab_dtraleigh.wordpress.sync import SNAPSHOT_DIR, fetch_snapshot
 
-DEFAULT_DIR = Path(settings.BASE_DIR) / 'dtraleigh_snapshots'
+DEFAULT_DIR = SNAPSHOT_DIR
 
 
 class Command(BaseCommand):

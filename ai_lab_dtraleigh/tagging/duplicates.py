@@ -1,4 +1,4 @@
-"""Finds tags that are probably duplicates, and tags whose names need fixing.
+"""Finds tags that are probably duplicates.
 
 Three ways to find duplicates, from most to least reliable:
 - exact: names that match once case, punctuation, a leading "The", plurals and
@@ -8,6 +8,10 @@ Three ways to find duplicates, from most to least reliable:
 - model: the local model reads the whole tag list and proposes groups.
 
 Every group is only a proposal. Nothing here changes WordPress.
+
+Case alone is never a reason to rename: WordPress treats "hotels" and "Hotels"
+as the same tag, so a merge keeps the name of the tag it keeps unless you
+type another.
 """
 import json
 import logging
@@ -24,8 +28,6 @@ ABBREVIATIONS = {
     'co': 'company', 'ct': 'court', 'dr': 'drive', 'hwy': 'highway', 'ln': 'lane', 'mt': 'mount',
     'pkwy': 'parkway', 'pl': 'place', 'rd': 'road', 'sq': 'square', 'st': 'street',
 }
-SMALL_WORDS = frozenset({'a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'in', 'nor', 'of', 'on',
-                         'or', 'the', 'to', 'via', 'vs'})
 MIN_TYPO_LENGTH = 5   # shorter names are too easily one letter apart ("bus", "bar")
 
 
@@ -128,29 +130,9 @@ def find_typo_groups(tags):
     return groups
 
 
-def is_lowercase(name):
-    return name == name.lower() and any(c.isalpha() for c in name)
-
-
-def title_case(name):
-    """A starting point for renaming a lowercase tag. You edit it before approving."""
-    words = name.split(' ')
-    out = []
-    for i, word in enumerate(words):
-        if i and word.lower() in SMALL_WORDS:
-            out.append(word.lower())
-        else:
-            out.append('-'.join(part[:1].upper() + part[1:] for part in word.split('-')))
-    return ' '.join(out)
-
-
 def best_keeper(tags):
     """The tag with the most posts; on a tie, the oldest."""
     return max(tags, key=lambda t: (t.count, -t.wp_id))
-
-
-def suggested_name(keeper):
-    return title_case(keeper.name) if is_lowercase(keeper.name) else keeper.name
 
 
 # -- model hints --------------------------------------------------------------

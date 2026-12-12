@@ -17,7 +17,7 @@ from ai_lab_dtraleigh.models import (
 )
 from ai_lab_dtraleigh.tagging import districts as district_tools
 from ai_lab_dtraleigh.tagging import duplicates
-from ai_lab_dtraleigh.tagging.apply import WEB_TIME_BUDGET, BatchError, plan_undo, run_batch
+from ai_lab_dtraleigh.tagging.apply import WEB_TIME_BUDGET, BatchError, cancel_rest, plan_undo, run_batch, undoable
 from ai_lab_dtraleigh.tagging.merge import (
     KEEP_CATEGORIES, find_candidates, merge_signature, preview_conversion, preview_merge, queue_batches,
 )
@@ -121,7 +121,7 @@ def _cleanup_post(request, site):
         merge, created = TagMerge.objects.get_or_create(
             site=site, signature=merge_signature(t.wp_id for t in tags),
             defaults={'found_by': TagMerge.MANUAL, 'tag_wp_ids': sorted(t.wp_id for t in tags),
-                      'keeper_wp_id': keeper.wp_id, 'final_name': duplicates.suggested_name(keeper)})
+                      'keeper_wp_id': keeper.wp_id, 'final_name': keeper.name})
         if not created and merge.status in (TagMerge.DISMISSED, TagMerge.LATER):
             merge.status = TagMerge.PROPOSED
             merge.save()
@@ -378,6 +378,10 @@ def _describe(change, names, remap):
                 added, removed = has - had, had - has
             else:
                 spec = change.intent.get(taxonomy) or {}
+                if 'set' in spec:           # a restore, not run yet
+                    chips.append(('rename', f'{noun}s set to: '
+                                  + (', '.join(name(taxonomy, i) for i in spec['set']) or 'none')))
+                    continue
                 added, removed = set(spec.get('add', [])), set(spec.get('remove', []))
             chips += [('remove', f'− {noun} {name(taxonomy, i)}') for i in sorted(removed)]
             chips += [('add', f'+ {noun} {name(taxonomy, i)}') for i in sorted(added)]
@@ -402,10 +406,13 @@ def _describe(change, names, remap):
 def batch_view(request, batch_id):
     batch = get_object_or_404(ChangeBatch.objects.select_related('site', 'undo_of'), pk=batch_id)
     names = _names(batch)
-    changes = batch.changes.order_by('seq', 'id')
-    rows = [{'change': c, 'chips': _describe(c, names, batch.remap)} for c in changes]
+    changes = list(batch.changes.order_by('seq', 'id'))
+    post_pks = dict(WPPost.objects.filter(site=batch.site, wp_id__in=[
+        c.wp_id for c in changes if c.change_type == Change.POST_TERMS]).values_list('wp_id', 'pk'))
+    rows = [{'change': c, 'chips': _describe(c, names, batch.remap), 'post_pk': post_pks.get(c.wp_id)
+             if c.change_type == Change.POST_TERMS else None} for c in changes]
     can_undo = (not batch.dry_run and batch.kind != ChangeBatch.UNDO and not batch.undone_at
-                and batch.changes.filter(status=Change.DONE).exists())
+                and undoable(batch).exists())
     return _render(request, 'ai_lab_dtraleigh/tags/batch.html', {
         'batch': batch,
         'rows': rows,
@@ -413,6 +420,13 @@ def batch_view(request, batch_id):
         'can_run': batch.status != ChangeBatch.DONE and not batch.undone_at
                    and (batch.dry_run or settings.DTR_WP_WRITES_ENABLED),
         'can_undo': can_undo,
+        'per_post_undo': can_undo and batch.kind in ChangeBatch.PER_POST,
+        'can_stop': batch.kind in ChangeBatch.PER_POST and batch.status != ChangeBatch.DONE and not batch.undone_at
+                    and any(c.status == Change.PENDING for c in changes),
+        'created_tags': batch.kind == ChangeBatch.ENRICH and any(
+            c.change_type == Change.TAG_CREATE and c.status == Change.DONE and not (c.after or {}).get('existed')
+            and not c.undone_at for c in changes),
+        'partly_undone': sum(1 for c in changes if c.undone_at) if not batch.undone_at else 0,
         'rules': TagRule.objects.filter(batch=batch),
         'undos': batch.undos.order_by('-pk'),
     })
@@ -444,11 +458,38 @@ def batch_run_view(request, batch_id):
 
 @staff_required
 @require_POST
+def batch_stop_view(request, batch_id):
+    """Don't send the rest of an Apply tags or restore batch: it's finished as it stands."""
+    batch = get_object_or_404(ChangeBatch.objects.select_related('site'), pk=batch_id)
+    try:
+        n = cancel_rest(batch)
+    except BatchError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, f'Stopped. {n} post(s) were not sent; ' + (
+            'their reviews are still approved, so Apply tags offers them again.' if batch.kind == ChangeBatch.ENRICH
+            else 'they were left as they are.'))
+    return redirect('ai_lab_dtraleigh:batch', batch_id=batch.pk)
+
+
+@staff_required
+@require_POST
 def batch_undo_view(request, batch_id):
     original = get_object_or_404(ChangeBatch, pk=batch_id)
     dry_run = request.POST.get('mode') != 'apply' or not settings.DTR_WP_WRITES_ENABLED
+    only = None
+    change_id = request.POST.get('change', '')
+    if change_id:
+        change = original.changes.filter(pk=int(change_id) if change_id.isdigit() else 0,
+                                          change_type=Change.POST_TERMS).first()
+        if change is None or original.kind not in ChangeBatch.PER_POST:
+            messages.error(request, "That post isn't in this batch, or can't be undone on its own.")
+            return redirect('ai_lab_dtraleigh:batch', batch_id=original.pk)
+        only = [change]
+    # Apply tags: the form asks whether to delete the new tags the batch created (when no post uses them).
+    keep_created = original.kind == ChangeBatch.ENRICH and request.POST.get('delete_created') != '1'
     try:
-        undo = plan_undo(original, user=request.user, dry_run=dry_run)
+        undo = plan_undo(original, user=request.user, dry_run=dry_run, only=only, keep_created=keep_created)
     except BatchError as exc:
         messages.error(request, str(exc))
         return redirect('ai_lab_dtraleigh:batch', batch_id=original.pk)

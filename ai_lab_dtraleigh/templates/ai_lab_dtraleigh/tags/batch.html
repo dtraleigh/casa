@@ -35,11 +35,26 @@
                 </button>
             </form>
         {% endif %}
+        {% if can_stop %}
+            <form method="post" action="{% url 'ai_lab_dtraleigh:batch_stop' batch.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm btn-outline-secondary"
+                        title="Finish the batch as it stands: the posts it hasn't reached aren't sent, and can be applied later."
+                        onclick="return confirm('Stop this batch for good? What it has already written stays (undo it if you want). The rest is not sent.');">
+                    Stop: don't send the rest</button>
+            </form>
+        {% endif %}
         {% if can_undo %}
             <form method="post" action="{% url 'ai_lab_dtraleigh:batch_undo' batch.pk %}">
                 {% csrf_token %}
                 <button type="submit" name="mode" value="dry_run" class="btn btn-sm btn-outline-secondary">Dry-run the undo</button>
-                {% if writes_enabled %}<button type="submit" name="mode" value="apply" class="btn btn-sm btn-outline-danger">Undo&hellip;</button>{% endif %}
+                {% if writes_enabled %}<button type="submit" name="mode" value="apply" class="btn btn-sm btn-outline-danger">Undo{% if partly_undone %} the rest{% endif %}&hellip;</button>{% endif %}
+                {% if created_tags %}
+                    <div class="form-check small mt-1">
+                        <input class="form-check-input" type="checkbox" name="delete_created" value="1" id="delete-created" checked>
+                        <label class="form-check-label" for="delete-created">Also delete the new tags it created, if no post uses them any more</label>
+                    </div>
+                {% endif %}
             </form>
         {% endif %}
     </div>
@@ -48,7 +63,7 @@
 <div class="mb-3">
     <div class="small mb-1" id="status-{{ batch.pk }}">
         {{ progress.status_label }}{% if progress.total %}: {{ progress.done }} of {{ progress.total }}{% elif not progress.prepared %}: the plan is made from casa's copy of the site when it starts{% endif %}
-        {% if batch.undone_at %} &middot; undone {{ batch.undone_at|date:"Y-m-d H:i" }}{% endif %}
+        {% if batch.undone_at %} &middot; undone {{ batch.undone_at|date:"Y-m-d H:i" }}{% elif partly_undone %} &middot; {{ partly_undone }} change{{ partly_undone|pluralize }} undone so far{% endif %}
     </div>
     <div class="progress" style="height: .5rem;" role="progressbar" aria-label="Progress">
         <div class="progress-bar" id="bar-{{ batch.pk }}" style="width: {% if progress.total %}{% widthratio progress.done progress.total 100 %}{% else %}0{% endif %}%"></div>
@@ -76,13 +91,26 @@
                 <td class="small">{{ c.seq }}</td>
                 <td class="small text-nowrap">{{ c.get_change_type_display }}</td>
                 <td class="small">
-                    {% if c.change_type == 'post_terms' %}<a href="{{ batch.site.base_url }}/wp-admin/post.php?post={{ c.wp_id }}&amp;action=edit" target="_blank" rel="noopener">{{ c.label|default:c.wp_id }}</a>{% else %}{{ c.label }}{% endif %}
+                    {% if c.change_type == 'post_terms' %}
+                        {% if row.post_pk %}<a href="{% url 'ai_lab_dtraleigh:post' row.post_pk %}">{{ c.label|default:c.wp_id }}</a>{% else %}{{ c.label|default:c.wp_id }}{% endif %}
+                        <a href="{{ batch.site.base_url }}/wp-admin/post.php?post={{ c.wp_id }}&amp;action=edit" target="_blank" rel="noopener"
+                           class="ms-1 text-body-secondary" title="Open in WordPress" aria-label="Open post {{ c.wp_id }} in WordPress"><i class="bi bi-pencil-square" aria-hidden="true"></i></a>
+                    {% else %}{{ c.label }}{% endif %}
                 </td>
                 <td>{% for css, text in row.chips %}<span class="chip chip-{{ css }}">{{ text }}</span>{% endfor %}</td>
                 <td class="small">
                     {% if c.status == 'done' %}<span class="text-success">{% if batch.dry_run %}Would send{% else %}Done{% endif %}</span>{% elif c.status == 'skipped' %}Skipped{% else %}Pending{% endif %}
                     {% if c.undone_at %}<span class="badge text-bg-secondary">undone</span>{% endif %}
                     {% if c.note %}<div class="text-body-secondary">{{ c.note }}</div>{% endif %}
+                    {% if per_post_undo and c.change_type == 'post_terms' and c.status == 'done' and not c.undone_at %}
+                        <form method="post" action="{% url 'ai_lab_dtraleigh:batch_undo' batch.pk %}" class="mt-1">
+                            {% csrf_token %}
+                            <input type="hidden" name="change" value="{{ c.pk }}">
+                            <button type="submit" name="mode" value="{% if writes_enabled %}apply{% else %}dry_run{% endif %}"
+                                    class="btn btn-sm btn-link p-0 small" title="Plans an undo of just this post. You check it, then run it.">
+                                {% if writes_enabled %}Undo this post{% else %}Dry-run undoing this post{% endif %}</button>
+                        </form>
+                    {% endif %}
                 </td>
             </tr>
             {% endwith %}

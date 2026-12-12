@@ -178,6 +178,8 @@ class TagMerge(models.Model):
     Holds WordPress IDs rather than links to WPTag, because merged tags are
     deleted and the record has to outlive them.
     """
+    # CASE (a lowercase name to capitalize) is no longer proposed, since case doesn't matter to WordPress;
+    # it stays for the decisions already made.
     EXACT, TYPO, MODEL, MANUAL, CASE, RENAME = 'exact', 'typo', 'model', 'manual', 'case', 'rename'
     FOUND_BY_CHOICES = [
         (EXACT, 'Exact match'), (TYPO, 'Typo'), (MODEL, 'Model hint'), (MANUAL, 'Manual'),
@@ -251,12 +253,15 @@ class CategoryConversion(models.Model):
 
 
 class ChangeBatch(models.Model):
-    """One run of changes against WordPress: a merge, a rename, a category conversion or an undo."""
+    """One run of changes against WordPress: a merge, a rename, a category conversion, applied review
+    decisions (Phase 5), a restore from a snapshot, or an undo of one of these."""
     MERGE, RENAME, CATEGORY, UNDO, WRITE_TEST = 'merge', 'rename', 'category', 'undo', 'write_test'
+    ENRICH, RESTORE = 'enrich', 'restore'
     KIND_CHOICES = [
         (MERGE, 'Merge'), (RENAME, 'Rename'), (CATEGORY, 'Category to tag'), (UNDO, 'Undo'),
-        (WRITE_TEST, 'Write test'),
+        (WRITE_TEST, 'Write test'), (ENRICH, 'Apply tags'), (RESTORE, 'Restore from a snapshot'),
     ]
+    PER_POST = (ENRICH, RESTORE)        # batches of post updates, each of which can be undone on its own
     QUEUED, RUNNING, DONE, FAILED = 'queued', 'running', 'done', 'failed'
     STATUS_CHOICES = [(QUEUED, 'Queued'), (RUNNING, 'Running'), (DONE, 'Done'), (FAILED, 'Stopped')]
 
@@ -511,7 +516,7 @@ class GoldenPost(models.Model):
 # -- Phase 4: review ------------------------------------------------------------------
 
 class Review(models.Model):
-    """What you decided for one post's tags. Writing it to WordPress is Phase 5.
+    """What you decided for one post's tags. Apply tags (Phase 5) writes the approved ones to WordPress.
 
     Kept apart from the Suggestion, because regenerating or re-applying the rules replaces a suggestion's
     tag rows. Each entry is {"id": WordPress tag ID, "name": ...}, with "id" null for a tag that doesn't
@@ -534,7 +539,7 @@ class Review(models.Model):
     decided_by_user_id = models.IntegerField(null=True, blank=True)
     decided_by_username = models.CharField(max_length=150, blank=True)
     decided_at = models.DateTimeField(null=True, blank=True)
-    applied_at = models.DateTimeField(null=True, blank=True, help_text='Set by Phase 5.')
+    applied_at = models.DateTimeField(null=True, blank=True, help_text='When its tags were written to WordPress.')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

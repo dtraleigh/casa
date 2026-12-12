@@ -17,7 +17,7 @@
     <form method="post" action="?show={{ tab }}" class="d-flex gap-2">
         {% csrf_token %}
         <button type="submit" name="action" value="find" class="btn btn-sm btn-primary" {% if not has_tags %}disabled{% endif %}
-                title="Exact matches, typos, lowercase names, the district renames and the categories to turn into tags">
+                title="Exact matches, typos, the district renames and the categories to turn into tags">
             <i class="bi bi-search me-1" aria-hidden="true"></i>Find candidates
         </button>
         <button type="submit" name="action" value="find_model" class="btn btn-sm btn-outline-secondary" {% if not has_tags %}disabled{% endif %}
@@ -125,7 +125,8 @@
 
 {# ---------------------------------------------------------------- renames #}
 <h2 class="h5" id="renames">Renames</h2>
-<p class="small text-body-secondary">Lowercase names with a suggested capitalization, and the two district renames from the plan. Edit the names, tick the ones to change, then approve.</p>
+<p class="small text-body-secondary">The two district renames from the plan, and any you add below. Edit the names, tick the ones to change, then approve.
+    Lowercase names aren't listed: WordPress treats "hotels" and "Hotels" as the same tag, so case alone isn't worth a rename.</p>
 <form method="post" action="?show={{ tab }}">
     {% csrf_token %}
     <input type="hidden" name="action" value="renames">

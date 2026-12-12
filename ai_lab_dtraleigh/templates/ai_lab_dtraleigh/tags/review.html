@@ -15,8 +15,8 @@
         <h1 class="h3 mb-0">Review</h1>
         <div class="small text-body-secondary">
             {{ counts.todo }} to review &middot; {{ counts.approved }} approved &middot; {{ counts.skipped }} skipped
-            &middot; {{ counts.none }} without a suggestion. Approving queues a post for Phase 5; nothing is written to
-            WordPress from here.
+            &middot; {{ counts.applied }} applied &middot; {{ counts.none }} without a suggestion. Approving queues a post for
+            <a href="{% url 'ai_lab_dtraleigh:apply_tags' %}">Apply tags</a>; nothing is written to WordPress from here.
         </div>
     </div>
 </div>

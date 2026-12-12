@@ -95,7 +95,7 @@ def _progress(site):
 
 
 def _review_steps(site, suggested):
-    """Steps 7-9: new tags, groups and the Review table."""
+    """Steps 7-10: new tags, groups, the Review table and Apply tags."""
     inbox = review_tools.Inbox(site)
     proposals, _ = review_tools.proposals(site, inbox)
     undecided = [p for p in proposals if p.decision is None]
@@ -121,6 +121,12 @@ def _review_steps(site, suggested):
                        later or (ATTENTION if waiting else (DONE if finished else TODO)),
                        f'{len(waiting)} post(s) to review, {decisions.get(Review.APPROVED, 0)} approved, '
                        f'{decisions.get(Review.SKIPPED, 0)} skipped.'))
+
+    approved, applied = decisions.get(Review.APPROVED, 0), decisions.get(Review.APPLIED, 0)
+    steps.append(_step(10, 'Apply tags', 'apply_tags',
+                       ATTENTION if approved else (DONE if applied else LATER),
+                       f'{approved} approved post(s) not written yet (some may have nothing to write, or wait for '
+                       f'New tags), {applied} written to WordPress.'))
     return steps
 
 

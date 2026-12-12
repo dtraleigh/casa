@@ -2,7 +2,7 @@
 
     {% load dtr_nav %}{% dtr_nav as nav %}
 
-The order here is the happy path in the Guide: sync, clean up, suggest, then review. Each tab's step
+The order here is the happy path in the Guide: sync, clean up, suggest, review, then apply. Each tab's step
 text is shown under the tabs so a page always says where it sits and what comes next. A tab without
 step text (Guide, Stats) isn't a step and gets no number.
 """
@@ -23,7 +23,8 @@ TABS = [
     ('apply', 'Apply', 'bi-send', (), 'Clean up tags',
      'Dry-run the approved cleanup, then write it to WordPress.'),
     ('changes', 'Change log', 'bi-clock-history', ('batch',), 'Clean up tags',
-     'Check what each batch changed in WordPress, and undo one if needed.'),
+     'Check what each batch changed in WordPress, and undo one if needed. Batches from Apply tags (step 10) are '
+     'here too.'),
     ('districts', 'Districts', 'bi-geo-alt', (), 'Suggest tags',
      'Describe the districts, then map place tags to them.'),
     ('rules', 'Rules', 'bi-signpost-split', (), 'Suggest tags',
@@ -37,6 +38,9 @@ TABS = [
     ('review', 'Review', 'bi-check2-square', (), 'Review tags',
      'Go through the rest post by post with the keyboard: j and k to move, 1-9 to toggle a tag, a to approve, '
      's to skip. Nothing is written to WordPress yet.'),
+    ('apply_tags', 'Apply tags', 'bi-cloud-upload', (), 'Review tags',
+     'Dry-run the approved posts, then write their tags to WordPress. Each run is a batch in the change log, '
+     'where any post can be undone.'),
     ('stats', 'Stats', 'bi-bar-chart-line', (), 'Review tags', ''),
 ]
 

@@ -19,10 +19,11 @@ TOOLS = (
             'duplicates, fix names and turn unused categories into tags, with a dry run and undo. '
             'Suggest more tags for each post from rules, district mapping and the local model, '
             'score the suggestions against posts you tagged by hand, then review them: new tags once, '
-            'groups of similar posts at a time, and the rest post by post with the keyboard.'
+            'groups of similar posts at a time, and the rest post by post with the keyboard. Write the '
+            'reviewed tags to WordPress with a dry run first, and undo any post.'
         ),
         url_name='ai_lab_dtraleigh:posts',
         icon='bi-tags',
-        status='Review',
+        status='Apply',
     ),
 )

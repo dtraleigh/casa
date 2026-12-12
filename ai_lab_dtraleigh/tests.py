@@ -884,12 +884,6 @@ class DuplicateFinderTests(SimpleTestCase):
         groups = [[t.wp_id for t in g] for g in duplicates.find_typo_groups(tags)]
         self.assertCountEqual(groups, [[1, 2], [3, 4], [5, 6]])
 
-    def test_title_case(self):
-        self.assertEqual(duplicates.title_case('capital blvd'), 'Capital Blvd')
-        self.assertEqual(duplicates.title_case("natty greene's"), "Natty Greene's")
-        self.assertEqual(duplicates.title_case('bars and the city'), 'Bars and the City')
-        self.assertEqual(duplicates.title_case('char-grill'), 'Char-Grill')
-
     def test_keeper_is_the_tag_with_most_posts(self):
         tags = [fake_tag(1, 'a', 2), fake_tag(2, 'b', 9), fake_tag(3, 'c', 9)]
         self.assertEqual(duplicates.best_keeper(tags).wp_id, 2)
@@ -951,10 +945,11 @@ class FindCandidatesTests(TestCase):
 
     def test_finds_each_kind(self):
         self.assertEqual(find_candidates(self.site),
-                         {'exact': 1, 'typo': 1, 'case': 1, 'rename': 2, 'category': 2})
+                         {'exact': 1, 'typo': 1, 'rename': 2, 'category': 2})
         merge = TagMerge.objects.get(site=self.site, found_by=TagMerge.EXACT)
-        self.assertEqual((merge.tag_wp_ids, merge.keeper_wp_id, merge.final_name), ([1, 2], 2, 'Capital Boulevard'))
-        self.assertEqual(TagMerge.objects.get(site=self.site, found_by=TagMerge.CASE).final_name, 'Survey')
+        # The kept tag keeps its own name: case alone isn't a reason to rename.
+        self.assertEqual((merge.tag_wp_ids, merge.keeper_wp_id, merge.final_name), ([1, 2], 2, 'capital boulevard'))
+        self.assertFalse(TagMerge.objects.filter(site=self.site, found_by=TagMerge.CASE).exists())   # "survey"
         self.assertEqual(sorted(TagMerge.objects.filter(site=self.site, found_by=TagMerge.RENAME)
                                 .values_list('final_name', flat=True)),
                          ['Capital District', 'Glenwood South District'])
@@ -968,8 +963,25 @@ class FindCandidatesTests(TestCase):
         found = find_candidates(self.site)
         self.assertEqual(found['typo'], 0)
         self.assertEqual(TagMerge.objects.get(site=self.site, found_by=TagMerge.TYPO).status, TagMerge.DISMISSED)
-        # Once Citrix/ctrix are "not duplicates", the lowercase "ctrix" gets a capitalization proposal of its own.
-        self.assertEqual(found['case'], 1)
+        # Once Citrix/ctrix are "not duplicates", the lowercase "ctrix" isn't proposed for renaming either.
+        self.assertNotIn('case', found)
+        self.assertFalse(TagMerge.objects.filter(site=self.site, found_by=TagMerge.CASE).exists())
+
+    def test_migration_0007_drops_only_undecided_capitalization_proposals(self):
+        from importlib import import_module
+
+        from django.apps import apps
+        from django.db import connections
+        drop = import_module('ai_lab_dtraleigh.migrations.0007_drop_capitalization_proposals').drop_undecided
+        for wp_id, status in [(5, TagMerge.PROPOSED), (4, TagMerge.LATER), (1, TagMerge.APPROVED),
+                              (2, TagMerge.APPLIED), (3, TagMerge.DISMISSED)]:
+            TagMerge.objects.create(site=self.site, found_by=TagMerge.CASE, status=status, tag_wp_ids=[wp_id],
+                                    signature=f'rename:{wp_id}', keeper_wp_id=wp_id, final_name='X')
+        TagMerge.objects.create(site=self.site, found_by=TagMerge.RENAME, tag_wp_ids=[6], signature='rename:6',
+                                keeper_wp_id=6, final_name='Capital District')
+        drop(apps, SimpleNamespace(connection=connections['ai_lab']))
+        self.assertCountEqual(TagMerge.objects.filter(site=self.site).values_list('found_by', 'status'),
+                              [('case', 'approved'), ('case', 'applied'), ('case', 'dismissed'), ('rename', 'proposed')])
 
     def test_model_hints_are_added(self):
         def complete(messages, **kwargs):
@@ -1151,8 +1163,9 @@ class MergeTests(CleanupTestCase):
                          ('Union Station District', 'union-station-district'))
         self.assertEqual(TagRule.objects.get(site=self.site).phrase, 'Union Station')
 
-    def test_capitalization_keeps_the_slug(self):
-        merge = TagMerge.objects.create(site=self.site, found_by=TagMerge.CASE, status=TagMerge.APPROVED,
+    def test_case_only_rename_keeps_the_slug(self):
+        # No longer proposed, but "Rename another tag" can still make one, and earlier approvals can still run.
+        merge = TagMerge.objects.create(site=self.site, found_by=TagMerge.RENAME, status=TagMerge.APPROVED,
                                         tag_wp_ids=[11], signature='rename:11', keeper_wp_id=11,
                                         final_name='Capital Blvd')
         self.run_items(merges=[merge])
@@ -1956,7 +1969,7 @@ class GuideAndStaleWarningTests(Phase3TestCase):
                         'dtr_districts', 'dtr_suggest', 'dtr_eval'):
             self.assertContains(response, f'id="cmd-{command}"')
         self.assertEqual([s['number'] for s in response.context['progress']],
-                         ['1', '2', '3', '4', '5', '6a', '6b', '6c', '7', '8', '9'])
+                         ['1', '2', '3', '4', '5', '6a', '6b', '6c', '7', '8', '9', '10'])
         self.client.force_login(get_user_model().objects.create_user('someone'))
         self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:guide')).status_code, 403)
 
@@ -2395,3 +2408,456 @@ class MergeKeepsReviewDecisions(CleanupTestCase):
         self.assertEqual(review.remove, [{'id': recreated, 'name': 'capital boulevard'}])
         self.assertEqual(review.base_tag_ids, sorted([recreated, 12]))
         self.assertEqual((decision.merge_wp_id, decision.merge_name), (recreated, 'capital boulevard'))
+
+
+# -- Phase 5: Apply tags -----------------------------------------------------------------------
+
+import tempfile  # noqa: E402
+
+from django.core.management import call_command  # noqa: E402
+
+from ai_lab_dtraleigh.tagging import enrich  # noqa: E402
+from ai_lab_dtraleigh.tagging import apply as apply_tools  # noqa: E402
+
+
+class WriteSpacingTests(SimpleTestCase):
+    def test_writes_go_out_about_one_a_second(self):
+        sleeps = []
+        client, _ = make_client(lambda request: (200, {'id': 9, 'tags': [1]}), sleep=sleeps.append)
+        with override_settings(DTR_WP_WRITES_ENABLED=True):
+            client.set_post_tags(9, [1], dry_run=False)
+            client.set_post_tags(9, [1], dry_run=False)
+            client.set_post_tags(9, [1], dry_run=True)          # a dry run waits for nothing
+        self.assertEqual(len(sleeps), 1)
+        self.assertTrue(0.9 < sleeps[0] <= 1.0)
+
+
+@override_settings(DTR_WP_WRITES_ENABLED=True)
+class ApplyTagsTestCase(ReviewTestCase):
+    """ReviewTestCase's tags and posts, mirrored in a fake WordPress, with writes on."""
+
+    def setUp(self):
+        super().setUp()
+        self.wp = FakeWordPress()
+        for tag in WPTag.objects.filter(site=self.site):
+            self.wp.add_tag(tag.wp_id, tag.name, slug=tag.slug)
+        for category in WPCategory.objects.filter(site=self.site):
+            self.wp.add_category(category.wp_id, category.name)
+        self.wpc, _ = make_client(self.wp)
+        self.mirror()
+
+    def mirror(self):
+        """Copy casa's posts that the fake WordPress doesn't have yet into it."""
+        for post in WPPost.objects.filter(site=self.site).prefetch_related('tags', 'categories'):
+            if post.wp_id not in self.wp.posts:
+                self.wp.add_post(post.wp_id, title=post.title, tags=[t.wp_id for t in post.tags.all()],
+                                 categories=[c.wp_id for c in post.categories.all()])
+
+    def post_with(self, wp_id, has=(), **answer):
+        """A new post with the tags `has`, in casa and the fake WordPress, suggested with `answer`."""
+        post = self.make_post(wp_id, f'Post {wp_id}', '<p>Hello.</p>', tags=has)
+        self.mirror()
+        self.suggest(post, **answer)
+        return post
+
+    def names(self, post=None):
+        return self.wp.names((post or self.post).wp_id)
+
+    def status(self, post=None):
+        return Review.objects.get(post=post or self.post).status
+
+    def apply(self, posts=None, *, dry_run=False):
+        view = enrich.overview(self.site, posts=[p.pk for p in posts] if posts else None)
+        return run_to_end(enrich.queue(self.site, view.ready, user=self.staff, dry_run=dry_run), self.wpc)
+
+    def undo(self, batch, *posts, keep_created=False):
+        only = [batch.changes.get(change_type=Change.POST_TERMS, wp_id=p.wp_id) for p in posts] or None
+        return run_to_end(plan_undo(batch, dry_run=False, only=only, keep_created=keep_created), self.wpc)
+
+
+class ApplyTagsTests(ApplyTagsTestCase):
+    def test_overview_sorts_the_approved_posts(self):
+        untagged = self.post_with(501)
+        waiting = self.post_with(502, ['Moore Square'])
+        empty = self.post_with(503, ['Parking'])
+        for post in (untagged, waiting, empty):
+            self.suggest(post, tags=['Union Station'], new_tags=['Food Hall'])
+        self.decide(Review.APPROVED, on=['id:2'], remove=[3])               # + Union Station, - Transit
+        self.decide(Review.APPROVED, post=untagged, on=['id:2'])
+        self.decide(Review.APPROVED, post=waiting, on=['id:2', 'new:Food Hall'])
+        self.decide(Review.APPROVED, post=empty, off=['id:2'])
+        view = enrich.overview(self.site)
+        self.assertEqual([p.post.wp_id for p in view.ready], [501, 500])     # fewest tags first
+        self.assertEqual([p.post.wp_id for p in view.waiting], [502])
+        self.assertEqual(view.waiting_names, [('Food Hall', 1)])
+        self.assertEqual([p.post.wp_id for p in view.nothing], [503])
+        self.assertEqual((view.adds, view.removes, view.new_tags), (2, 1, []))
+        # Approving the name in New tags lets the waiting post through, and reaches every approved post
+        # where it was left undecided
+        self.inbox('Food Hall', 'approve')
+        view = enrich.overview(self.site)
+        self.assertEqual(sorted(p.post.wp_id for p in view.ready), [500, 501, 502, 503])
+        self.assertEqual(view.new_tags, [('Food Hall', 4)])
+        self.assertEqual(enrich.overview(self.site, posts=[self.post.pk]).ready[0].post, self.post)
+
+    def test_apply_writes_the_post_and_marks_it_applied(self):
+        self.decide(Review.APPROVED, on=['id:2', 'id:5'], remove=[3])
+        batch = self.apply()
+        self.assertEqual(batch.status, ChangeBatch.DONE)
+        self.assertEqual(self.names(), ['The Dillon', 'Union Station'])
+        self.assertEqual([(m, p, b) for m, p, _, b in self.wp.writes], [('POST', '/wp/v2/posts/500', {'tags': [2, 5]})])
+        review = Review.objects.get(post=self.post)
+        self.assertEqual(review.status, Review.APPLIED)
+        self.assertIsNotNone(review.applied_at)
+        self.assertEqual(sorted(t.name for t in self.fresh(self.post).tags.all()), ['The Dillon', 'Union Station'])
+        # Its suggestion was re-applied to the new tags, so it isn't left stale
+        self.assertEqual(stale_reasons(Suggestion.objects.get(post=self.post, is_current=True), Engine(self.site)), [])
+        row = self.row()
+        self.assertEqual((row.status, row.adds, row.removes), (Review.APPLIED, [], []))
+        self.assertEqual(enrich.overview(self.site).ready, [])
+        self.assertEqual(enrich.applied_change(self.post).batch, batch)
+
+    def test_tags_added_in_wordpress_meanwhile_are_kept(self):
+        self.decide(Review.APPROVED, on=['id:2'])
+        self.wp.posts[500]['tags'].append(8)         # Parking, added in WordPress since the last sync
+        self.apply()
+        self.assertEqual(self.names(), ['Parking', 'Transit', 'Union Station'])
+
+    def test_new_tags_are_created_once_and_then_are_just_tags(self):
+        other = self.post_with(501, ['Moore Square'], new_tags=['Food Hall'])
+        later = self.post_with(502, new_tags=['food hall'])
+        self.inbox('Food Hall', 'approve', typed='Food Halls')
+        self.decide(Review.APPROVED, on=['id:2'])
+        self.decide(Review.APPROVED, post=other)
+        batch = self.apply()
+        create = batch.changes.get(change_type=Change.TAG_CREATE)
+        self.assertEqual(create.label, 'Food Halls')
+        new_id = create.after['id']
+        self.assertEqual(self.wp.tags[new_id]['name'], 'Food Halls')
+        self.assertIn('Food Halls', self.names())
+        self.assertIn('Food Halls', self.names(other))
+        self.assertTrue(WPTag.objects.filter(site=self.site, wp_id=new_id, name='Food Halls').exists())
+        # A post still to review now sees the tag itself
+        chip = next(c for c in self.row(later).chips if c.ref.name == 'food hall')
+        self.assertEqual((chip.shown.wp_id, chip.is_new), (new_id, False))
+
+    def test_a_tag_a_rule_plans_is_created_then_needs_no_decision(self):
+        TagRule.objects.create(site=self.site, rule_type=TagRule.IMPLIES, source_wp_id=3, target_name='Capital District')
+        self.suggest(self.post, tags=['Union Station'])
+        other = self.post_with(501, ['Transit'])             # suggested before the tag exists
+        chip = next(c for c in self.row().chips if c.name == 'Capital District')
+        self.assertEqual((chip.new_state, chip.on), ('planned', True))
+        self.decide(Review.APPROVED, on=['id:2', 'new:Capital District'])
+        self.apply()
+        self.assertIn('Capital District', self.names())
+        chip = next(c for c in self.row(other).chips if c.name == 'Capital District')
+        self.assertEqual((chip.is_new, chip.new_state, chip.on), (False, '', True))
+        self.assertEqual(self.row(other).pending_new, [])
+        to_decide, planned = review_tools.proposals(self.site, review_tools.Inbox(self.site))
+        self.assertNotIn('Capital District', [p.name for p in to_decide + planned])
+
+    def test_a_dry_run_sends_nothing_and_changes_nothing(self):
+        self.inbox('Food Hall', 'approve')
+        self.decide(Review.APPROVED, on=['id:2'])
+        batch = self.apply(dry_run=True)
+        self.assertEqual(batch.status, ChangeBatch.DONE)
+        self.assertEqual(self.wp.writes, [])
+        self.assertEqual(self.status(), Review.APPROVED)
+        self.assertFalse(WPTag.objects.filter(site=self.site, name='Food Hall').exists())
+        self.assertEqual(batch.changes.get(change_type=Change.POST_TERMS).status, Change.DONE)   # "would send"
+        self.assertEqual(len(enrich.overview(self.site).ready), 1)
+
+    @override_settings(DTR_WP_WRITES_ENABLED=False)
+    def test_with_writes_off_only_a_dry_run_runs(self):
+        self.decide(Review.APPROVED, on=['id:2'])
+        batch = enrich.queue(self.site, enrich.overview(self.site).ready, dry_run=False)
+        with self.assertRaisesMessage(BatchError, 'Writes are off'):
+            run_batch(batch, self.wpc)
+
+    def test_a_decision_changed_after_planning_is_left_alone(self):
+        self.decide(Review.APPROVED, on=['id:2'])
+        batch = enrich.queue(self.site, enrich.overview(self.site).ready, dry_run=False)
+        self.decide(Review.APPROVED, on=['id:5'])                       # approved again, differently
+        run_to_end(batch, self.wpc)
+        change = batch.changes.get()
+        self.assertEqual(change.status, Change.SKIPPED)
+        self.assertIn('your decision on this post changed', change.note)
+        self.assertEqual(self.wp.writes, [])
+        self.assertEqual(self.status(), Review.APPROVED)
+        self.assertEqual([t.name for t in enrich.overview(self.site).ready[0].add], ['The Dillon'])
+
+    def test_undo_one_post_then_the_rest(self):
+        other = self.post_with(501, ['Moore Square'], tags=['Union Station'], new_tags=['Food Hall'])
+        self.inbox('Food Hall', 'approve')
+        self.decide(Review.APPROVED, on=['id:2'], off=['new:Food Hall'])
+        self.decide(Review.APPROVED, post=other, on=['id:2', 'new:Food Hall'])
+        before = {self.post: self.names(), other: self.names(other)}
+        batch = self.apply()
+        food = WPTag.objects.get(site=self.site, name='Food Hall').wp_id
+        self.assertEqual(self.names(other), ['Food Hall', 'Moore Square', 'Union Station'])
+
+        undo = self.undo(batch, self.post)
+        self.assertEqual(undo.label, f'Undo #{batch.pk} for "{batch.changes.get(wp_id=500).label}"')
+        self.assertEqual(self.names(), before[self.post])
+        self.assertEqual((self.status(), self.status(other)), (Review.APPROVED, Review.APPLIED))
+        batch.refresh_from_db()
+        self.assertIsNone(batch.undone_at)
+        self.assertIsNotNone(batch.changes.get(wp_id=500).undone_at)
+        with self.assertRaisesMessage(BatchError, 'already been undone'):
+            plan_undo(batch, only=[batch.changes.get(wp_id=500)])
+
+        self.apply()                                                    # it can be applied again
+        self.assertEqual(self.names(), ['Transit', 'Union Station'])
+        self.assertEqual(self.status(), Review.APPLIED)
+
+        self.undo(batch)                                                # the rest: the other post, and its new tag
+        batch.refresh_from_db()
+        self.assertIsNotNone(batch.undone_at)
+        self.assertEqual(self.names(other), before[other])
+        self.assertEqual(self.status(other), Review.APPROVED)
+        self.assertNotIn(food, self.wp.tags)
+        self.assertEqual(self.names(), ['Transit', 'Union Station'])    # the second batch's write stays
+        with self.assertRaises(BatchError):
+            plan_undo(batch)
+
+    def test_undo_can_keep_the_new_tags(self):
+        self.inbox('Food Hall', 'approve')
+        self.decide(Review.APPROVED, on=['id:2', 'new:Food Hall'])
+        batch = self.apply()
+        food = WPTag.objects.get(site=self.site, name='Food Hall').wp_id
+        self.undo(batch, keep_created=True)
+        self.assertEqual(self.names(), ['Transit'])
+        self.assertIn(food, self.wp.tags)
+        batch.refresh_from_db()
+        self.assertIsNotNone(batch.undone_at)
+
+    def test_after_undoing_every_post_only_the_new_tags_are_left(self):
+        self.inbox('Food Hall', 'approve')
+        self.decide(Review.APPROVED, on=['id:2', 'new:Food Hall'])
+        batch = self.apply()
+        food = WPTag.objects.get(site=self.site, name='Food Hall').wp_id
+        self.undo(batch, self.post)
+        with self.assertRaisesMessage(BatchError, 'Only the tags this batch created are left'):
+            plan_undo(batch, keep_created=True)
+        self.undo(batch)
+        self.assertNotIn(food, self.wp.tags)
+
+    def test_stopping_a_batch_part_way_leaves_the_rest_approved(self):
+        other = self.post_with(501, tags=['Union Station'])            # no tags, so it goes first
+        self.decide(Review.APPROVED, on=['id:2'])
+        self.decide(Review.APPROVED, post=other, on=['id:2'])
+        batch = enrich.queue(self.site, enrich.overview(self.site).ready, dry_run=False)
+        run_batch(batch, self.wpc, time_budget=10, clock=lambda: 100 if self.wp.writes else 0)   # time's up after one
+        self.assertEqual((self.status(other), self.status()), (Review.APPLIED, Review.APPROVED))
+        view = enrich.overview(self.site)
+        self.assertEqual(([b.pk for b in view.stopped], [p.post for p in view.busy], view.ready), ([batch.pk], [self.post], []))
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:batch', args=[batch.pk])), "Stop: don't send the rest")
+        self.client.post(reverse('ai_lab_dtraleigh:batch_stop', args=[batch.pk]))
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, ChangeBatch.DONE)
+        self.assertIn('stopped', batch.changes.get(wp_id=500).note)
+        self.assertEqual(self.names(), ['Transit'])
+        self.assertEqual([p.post for p in enrich.overview(self.site).ready], [self.post])
+        with self.assertRaisesMessage(BatchError, 'already finished'):
+            apply_tools.cancel_rest(batch)
+
+    def test_a_new_tag_decision_after_applying_waits(self):
+        self.decide(Review.APPROVED, on=['id:2'])          # Food Hall stays unselected and undecided
+        self.apply()
+        self.inbox('Food Hall', 'approve')
+        row = self.row()
+        self.assertEqual([c.name for c in row.new_since], ['Food Hall'])
+        self.assertEqual(row.adds, [])
+
+    def test_what_a_new_tag_decision_added_stays_counted_after_applying(self):
+        self.decide(Review.APPROVED, on=['id:2'])
+        self.inbox('Food Hall', 'approve')                  # reaches the approved post...
+        self.apply()                                        # ...is written, and recorded as chosen
+        self.assertIn({'id': None, 'name': 'Food Hall'}, Review.objects.get(post=self.post).add)
+        self.assertIn('Food Hall', self.names())
+        self.assertEqual(review_tools.acceptance(self.site).sources['new'].started_off.kept, 1)
+
+
+class ApplyTagsPageTests(ApplyTagsTestCase):
+    def run_view(self, batch):
+        with mock.patch.object(WordPressClient, 'for_site', return_value=self.wpc):
+            return self.client.post(reverse('ai_lab_dtraleigh:batch_run', args=[batch.pk]),
+                                    HTTP_ACCEPT='application/json').json()
+
+    def test_needs_staff(self):
+        self.client.force_login(get_user_model().objects.create_user('someone'))
+        self.assertEqual(self.client.get(reverse('ai_lab_dtraleigh:apply_tags')).status_code, 403)
+
+    def test_dry_run_apply_and_undo_one_post_from_the_pages(self):
+        url = reverse('ai_lab_dtraleigh:apply_tags')
+        self.assertContains(self.client.get(url), 'Nothing is ready to write')
+        self.decide(Review.APPROVED, on=['id:2'])
+        page = self.client.get(url)
+        self.assertContains(page, 'ready to write')
+        self.assertContains(page, '+ Union Station')
+        self.assertContains(page, 'Apply to ')
+
+        response = self.client.post(url, {'mode': 'dry_run'})
+        batch = ChangeBatch.objects.get(kind=ChangeBatch.ENRICH)
+        self.assertRedirects(response, reverse('ai_lab_dtraleigh:changes') + f'?run={batch.pk}',
+                             fetch_redirect_response=False)
+        self.assertTrue(batch.dry_run)
+        with override_settings(DTR_WP_WRITES_ENABLED=False):
+            self.client.post(url, {'mode': 'apply'})
+        self.client.post(url, {'mode': 'apply', 'limit': 'some'})
+        self.assertEqual(ChangeBatch.objects.filter(kind=ChangeBatch.ENRICH).count(), 1)
+
+        self.client.post(url, {'mode': 'apply', 'limit': '1'})
+        real = ChangeBatch.objects.get(kind=ChangeBatch.ENRICH, dry_run=False)
+        self.assertTrue(self.run_view(real)['finished'])
+        self.assertEqual((self.status(), self.names()), (Review.APPLIED, ['Transit', 'Union Station']))
+
+        post_url = reverse('ai_lab_dtraleigh:post', args=[self.post.pk])
+        self.assertContains(self.client.get(post_url), 'Undo this post')
+        self.assertContains(self.client.get(reverse('ai_lab_dtraleigh:batch', args=[real.pk])), 'Undo this post')
+        change = real.changes.get(change_type=Change.POST_TERMS)
+        response = self.client.post(reverse('ai_lab_dtraleigh:batch_undo', args=[real.pk]),
+                                    {'change': change.pk, 'mode': 'apply'})
+        undo = ChangeBatch.objects.get(kind=ChangeBatch.UNDO)
+        self.assertRedirects(response, reverse('ai_lab_dtraleigh:batch', args=[undo.pk]), fetch_redirect_response=False)
+        self.assertEqual(undo.changes.get().intent['undoes'], change.pk)
+        self.run_view(undo)
+        self.assertEqual((self.status(), self.names()), (Review.APPROVED, ['Transit']))
+        self.assertContains(self.client.get(post_url), 'Apply this post')
+        self.assertContains(self.client.get(url + f'?post={self.post.pk}'), 'Showing one post only')
+
+    def test_an_applied_post_cannot_be_skipped(self):
+        self.decide(Review.APPROVED, on=['id:2'])
+        self.apply()
+        response = self.client.post(reverse('ai_lab_dtraleigh:review_decide', args=[self.post.pk]),
+                                    json.dumps({'action': 'skip'}), content_type='application/json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('already in WordPress', response.json()['error'])
+        self.assertEqual(self.status(), Review.APPLIED)
+
+    def test_the_tab_comes_after_review(self):
+        html = self.client.get(reverse('ai_lab_dtraleigh:review')).content.decode()
+        html = html[html.index('dtr-tabs'):]
+        order = ['review', 'apply_tags', 'stats']
+        positions = [html.index(f'href="{reverse(f"ai_lab_dtraleigh:{name}")}"') for name in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('Next: Apply tags', html)
+        page = self.client.get(reverse('ai_lab_dtraleigh:apply_tags')).content.decode()
+        self.assertIn('Step 10:', page)
+
+
+class ApplyTagsCommandTests(ApplyTagsTestCase):
+    def call(self, *args):
+        out = io.StringIO()
+        with mock.patch('ai_lab_dtraleigh.management.commands.dtr_apply.get_client', return_value=self.wpc):
+            call_command('dtr_apply', '--site', 'dev', *args, stdout=out)
+        return out.getvalue()
+
+    def test_enrich_undo_one_post_and_restore(self):
+        other = self.post_with(501, tags=['Union Station'])         # no tags yet, so it goes first
+        self.decide(Review.APPROVED, on=['id:2'])
+        self.decide(Review.APPROVED, post=other, on=['id:2'])
+        snapshot = fetch_snapshot(self.site, self.wpc)
+        self.assertIn('Dry run: nothing was sent', self.call('--enrich'))
+        self.assertEqual(self.wp.writes, [])
+
+        self.call('--enrich', '--limit', '1', '--commit')
+        batch = ChangeBatch.objects.get(kind=ChangeBatch.ENRICH, dry_run=False)
+        self.assertEqual((self.status(other), self.status()), (Review.APPLIED, Review.APPROVED))
+        self.call('--undo', str(batch.pk), '--post', str(other.wp_id), '--commit')
+        self.assertEqual((self.status(other), self.names(other)), (Review.APPROVED, []))
+
+        self.call('--enrich', '--commit')
+        self.assertEqual((self.names(), self.names(other)), (['Transit', 'Union Station'], ['Union Station']))
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'live.json')
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(snapshot, f)
+            self.assertIn('Dry run', self.call('--restore', path))
+            self.assertEqual(self.names(), ['Transit', 'Union Station'])
+            self.call('--restore', path, '--commit')
+        self.assertEqual((self.names(), self.names(other)), (['Transit'], []))
+        self.assertEqual(ChangeBatch.objects.filter(kind=ChangeBatch.RESTORE, dry_run=False).count(), 1)
+
+    def test_restore_finds_recreated_tags_by_slug_and_lists_missing_ones(self):
+        snapshot = fetch_snapshot(self.site, self.wpc)                  # post 500 has Transit (3)
+        transit = self.wp.tags.pop(3)                                   # deleted, then recreated with a new ID
+        self.wp.add_tag(900, 'Transit', slug=transit['slug'])
+        self.wp.posts[500]['tags'] = []
+        WPTag.objects.filter(site=self.site, wp_id=3).update(wp_id=900)
+        plan = enrich.plan_restore(self.site, snapshot, dry_run=False)
+        run_to_end(plan.batch, self.wpc)
+        self.assertEqual(self.wp.posts[500]['tags'], [900])
+        mine = next(p for p in snapshot['posts'] if p['id'] == 500)
+        mine['tags'].append(777)
+        snapshot['tags'].append({'id': 777, 'name': 'Gone', 'slug': 'gone'})
+        self.assertEqual(enrich.plan_restore(self.site, snapshot, post_wp_id=500).missing, [('Gone', 1)])
+        with self.assertRaisesMessage(enrich.EnrichError, 'not'):
+            enrich.plan_restore(self.site, {**snapshot, 'site': 'live'})
+        with self.assertRaisesMessage(enrich.EnrichError, 'not in the snapshot'):
+            enrich.plan_restore(self.site, snapshot, post_wp_id=12345)
+
+
+# -- Approving every waiting post at once (dtr_approve) ----------------------------------------
+
+class ApproveAllTests(ApplyTagsTestCase):
+    """Post 500's suggestion: Union Station (model, selected), The Dillon (mention) and Food Hall (new, undecided)."""
+
+    def approve_all(self, **kwargs):
+        return review_tools.approve_all(self.site, user=self.staff, **kwargs)
+
+    def test_a_dry_run_counts_both_ways_and_saves_nothing(self):
+        result = self.approve_all(where_suggested=True)
+        self.assertEqual((result.posts, result.errors, result.nothing), (1, 0, 0))
+        self.assertEqual((dict(result.as_shown), dict(result.extra)), ({'model': 1}, {'mention': 1, 'new': 1}))
+        self.assertEqual((dict(result.waiting), result.waiting_posts), ({'Food Hall': 1}, 1))
+        self.assertFalse(Review.objects.exists())
+
+    def test_as_shown_adds_what_starts_selected(self):
+        self.approve_all(commit=True)
+        row = self.row()
+        self.assertEqual((row.status, [t.name for t in row.adds]), (Review.APPROVED, ['Union Station']))
+        self.assertEqual(Review.objects.get(post=self.post).reject, [])     # left undecided, so New tags still reaches it
+        self.assertEqual([p.post.wp_id for p in enrich.overview(self.site).ready], [500])
+
+    def test_where_suggested_adds_every_suggestion_and_waits_for_new_tags(self):
+        self.approve_all(where_suggested=True, commit=True)
+        row = self.row()
+        self.assertEqual(sorted(t.name for t in row.adds), ['Food Hall', 'The Dillon', 'Union Station'])
+        self.assertEqual([p.post.wp_id for p in enrich.overview(self.site).waiting], [500])
+        self.inbox('Food Hall', 'approve')
+        self.assertEqual([p.post.wp_id for p in enrich.overview(self.site).ready], [500])
+        self.apply()
+        self.assertEqual(self.names(), ['Food Hall', 'The Dillon', 'Transit', 'Union Station'])
+
+    def test_your_decisions_and_new_tags_rejections_stay(self):
+        self.decide(Review.APPROVED, off=['id:2'])          # you turned Union Station down, then reopened the post
+        self.decide(Review.OPEN)
+        self.inbox('Food Hall', 'reject')
+        result = self.approve_all(where_suggested=True, commit=True)
+        self.assertEqual(result.waiting_posts, 0)
+        self.assertEqual([t.name for t in self.row().adds], ['The Dillon'])
+
+    def test_failed_and_finished_posts_are_left_alone(self):
+        done = self.post_with(501, tags=['Union Station'])
+        self.decide(Review.SKIPPED, post=done)
+        failed = self.post_with(502, tags=['Union Station'])
+        Suggestion.objects.filter(post=failed, is_current=True).update(status=Suggestion.ERROR)
+        result = self.approve_all(commit=True)
+        self.assertEqual((result.posts, result.errors), (1, 1))
+        self.assertEqual((self.status(), self.status(done)), (Review.APPROVED, Review.SKIPPED))
+        self.assertFalse(Review.objects.filter(post=failed).exists())
+
+    def test_command(self):
+        def call(*args):
+            out = io.StringIO()
+            call_command('dtr_approve', '--site', self.site.key, *args, stdout=out)
+            return out.getvalue()
+        text = call('--where-suggested')
+        self.assertIn('1 post(s) waiting for review', text)
+        self.assertIn('Food Hall (1)', text)
+        self.assertIn('Dry run: nothing was saved', text)
+        self.assertFalse(Review.objects.exists())
+        self.assertIn('Approved 1 post(s) as shown', call('--commit'))
+        self.assertEqual(self.status(), Review.APPROVED)
+        self.assertIn('0 post(s) waiting for review', call())
