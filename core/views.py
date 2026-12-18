@@ -1,8 +1,12 @@
-from django.http import FileResponse, Http404, HttpResponseRedirect
-from django.shortcuts import render
+from django.http import FileResponse, Http404, HttpResponseBadRequest, HttpResponseRedirect
+from django.shortcuts import redirect, render
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib.auth import authenticate, login, logout
+from django.views.decorators.http import require_POST
 import os, subprocess, logging
+
+from ai_lab_chatbot.mycroft import health
 
 from . import logs
 
@@ -176,3 +180,41 @@ def log_download_view(request):
         return FileResponse(open(path, 'rb'), as_attachment=True, filename=os.path.basename(path))
     except OSError:
         raise Http404("Log not readable")
+
+
+@login_required
+@user_passes_test(_staff)
+def logs_mycroft_view(request):
+    """Logs -> Mycroft: the state of every service Mycroft needs, freshly
+    checked, with start/stop/restart where the web app can do it."""
+    checks = health.run_checks()
+    summary = health.remember(checks)
+    return render(request, 'core/logs_mycroft.html', {
+        'available': logs.available_logs(),
+        'checks': checks,
+        'summary': summary,
+        'process_user': health.process_user(),
+        'sudoers_rule': health.sudoers_rule(),
+    })
+
+
+@login_required
+@user_passes_test(_staff)
+@require_POST
+def logs_mycroft_action_view(request):
+    """Run one whitelisted control (health.CONTROLS), then show the tab again."""
+    target = request.POST.get('target', '')
+    action = request.POST.get('action', '')
+    if not health.is_allowed(target, action):
+        return HttpResponseBadRequest("Unknown target or action.")
+    try:
+        result = health.control(target, action)
+    except health.ControlError as exc:
+        logger.warning("Mycroft control %s %s by %s failed: %s",
+                       action, target, request.user.username, exc)
+        messages.error(request, f"Couldn't {action} it. {exc}")
+    else:
+        logger.info("Mycroft control %s %s by %s: %s",
+                    action, target, request.user.username, result)
+        messages.success(request, result)
+    return redirect('logs_mycroft')

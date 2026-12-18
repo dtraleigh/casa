@@ -1,0 +1,17 @@
+{# The Logs page's tabs: one per log file, then Mycroft's service status. #}
+<ul class="nav nav-pills mb-3">
+    {% for l in available %}
+        <li class="nav-item">
+            <a class="nav-link {% if l.key == log.key %}active{% endif %}"
+               href="{% url 'logs' %}?log={{ l.key }}{% if lines %}&lines={{ lines }}&level={{ level }}{% endif %}">
+                <i class="bi bi-journal-text me-1" aria-hidden="true"></i>{{ l.label }}
+            </a>
+        </li>
+    {% endfor %}
+    <li class="nav-item">
+        <a class="nav-link {% if request.resolver_match.url_name == 'logs_mycroft' %}active{% endif %}"
+           href="{% url 'logs_mycroft' %}">
+            <i class="bi bi-cpu me-1" aria-hidden="true"></i>Mycroft<span class="mycroft-health" data-mycroft-health role="img" aria-label="Mycroft status: checking"></span>
+        </a>
+    </li>
+</ul>

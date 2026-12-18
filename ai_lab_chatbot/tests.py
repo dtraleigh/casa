@@ -1,9 +1,12 @@
 import json
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+import httpx
 
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
@@ -11,7 +14,7 @@ from ai_lab_chatbot.models import (
     Personality, HouseholdFact, UserContext, Conversation, Message, Knowledge,
     MycroftConfig,
 )
-from ai_lab_chatbot.mycroft import memory, tools, weather
+from ai_lab_chatbot.mycroft import health, memory, tools, weather
 from ai_lab_chatbot.mycroft.client import (
     stream_chat, complete_chat, list_models, supports_tools,
 )
@@ -2022,3 +2025,314 @@ class ToolHistoryTests(TestCase):
         self.client.post(reverse('ai_lab_chatbot:title', args=[self.conv.id]))
         exchange = mock_complete.call_args.args[0][-1]['content']
         self.assertIn('Assistant: Warm.', exchange)
+
+
+# --- Service health (nav status dot, Logs -> Mycroft) -------------------------
+
+def _docker_resp(status_code, payload=None):
+    return SimpleNamespace(status_code=status_code, json=lambda: payload or {},
+                           text=json.dumps(payload or {}))
+
+
+def _socket_permission_error():
+    """An httpx error caused by a PermissionError, as when the web app's user
+    isn't in the docker group."""
+    try:
+        try:
+            raise PermissionError(13, 'Permission denied')
+        except PermissionError as exc:
+            raise httpx.ConnectError('[Errno 13] Permission denied') from exc
+    except httpx.ConnectError as exc:
+        return exc
+
+
+DOCKER_ACTIVE = (
+    'LoadState=loaded\nActiveState=active\nSubState=running\n'
+    'ActiveEnterTimestamp=Fri 2026-12-18 09:15:02 EST'
+)
+
+
+class HealthCheckTests(SimpleTestCase):
+    def test_gpu_ok(self):
+        with patch.object(health, '_run', return_value=(
+                0, 'NVIDIA GeForce RTX 2070, 550.120, 512, 8192')):
+            check = health.check_gpu()
+        self.assertEqual(check.status, health.OK)
+        self.assertIn('RTX 2070', check.detail)
+        self.assertIn('512 / 8192 MiB', check.detail)
+
+    def test_gpu_driver_not_loaded(self):
+        out = ("NVIDIA-SMI has failed because it couldn't communicate with the "
+               "NVIDIA driver. Make sure that the latest NVIDIA driver is "
+               "installed and running.")
+        with patch.object(health, '_run', return_value=(9, out)):
+            check = health.check_gpu()
+        self.assertEqual(check.status, health.ERROR)
+        self.assertIn("couldn't communicate", check.detail)
+        self.assertIn('dkms status', check.command)
+        self.assertEqual(check.actions, ())
+
+    def test_docker_active_offers_restart(self):
+        with patch.object(health, '_run', return_value=(0, DOCKER_ACTIVE)):
+            check = health.check_docker()
+        self.assertEqual(check.status, health.OK)
+        self.assertIn('since Fri 2026-12-18', check.detail)
+        self.assertEqual((check.target, check.actions), ('docker', ('restart',)))
+
+    def test_docker_failed_offers_start(self):
+        out = 'LoadState=loaded\nActiveState=failed\nSubState=failed\nActiveEnterTimestamp='
+        with patch.object(health, '_run', return_value=(0, out)):
+            check = health.check_docker()
+        self.assertEqual(check.status, health.ERROR)
+        self.assertEqual(check.detail, 'failed (failed)')
+        self.assertEqual(check.actions, ('start',))
+
+    def test_docker_unknown_without_systemctl(self):
+        with patch.object(health, '_run', return_value=(None, '/usr/bin/systemctl not found')):
+            check = health.check_docker()
+        self.assertEqual(check.status, health.UNKNOWN)
+        self.assertEqual(check.actions, ())
+
+    def test_container_running(self):
+        state = {'Status': 'running', 'Running': True,
+                 'StartedAt': '2026-12-18T14:15:02.123456789Z'}
+        with patch.object(health, '_docker', return_value=_docker_resp(200, {'State': state})):
+            check = health.check_container()
+        self.assertEqual(check.status, health.OK)
+        self.assertIn('running since Dec 18', check.detail)
+        self.assertEqual(check.actions, ('restart', 'stop'))
+
+    def test_container_exited_on_gpu_error(self):
+        state = {'Status': 'exited', 'Running': False, 'ExitCode': 128,
+                 'FinishedAt': '2026-12-18T14:15:02Z',
+                 'Error': 'nvidia-container-cli: initialization error: nvml error: driver not loaded'}
+        with patch.object(health, '_docker', return_value=_docker_resp(200, {'State': state})):
+            check = health.check_container()
+        self.assertEqual(check.status, health.ERROR)
+        self.assertIn('exit code 128', check.detail)
+        self.assertIn('driver not loaded', check.detail)
+        self.assertIn('NVIDIA driver first', check.hint)
+        self.assertEqual(check.actions, ('start',))
+
+    def test_container_stopped_points_at_its_log(self):
+        state = {'Status': 'exited', 'Running': False, 'ExitCode': 0}
+        with patch.object(health, '_docker', return_value=_docker_resp(200, {'State': state})):
+            check = health.check_container()
+        self.assertEqual(check.command, 'docker logs --tail 50 ollama')
+
+    def test_container_missing(self):
+        with patch.object(health, '_docker', return_value=_docker_resp(
+                404, {'message': 'No such container: ollama'})):
+            check = health.check_container()
+        self.assertEqual(check.status, health.ERROR)
+        self.assertIn('docker run -d --name ollama', check.command)
+        self.assertEqual(check.actions, ())
+
+    def test_container_socket_permission_denied(self):
+        with patch.object(health, '_docker', side_effect=_socket_permission_error()), \
+                patch.object(health, 'process_user', return_value='leo'):
+            check = health.check_container()
+        self.assertEqual(check.status, health.UNKNOWN)
+        self.assertIn('usermod -aG docker leo', check.command)
+
+    def test_container_not_queried_while_docker_is_down(self):
+        # Docker's socket starts the daemon on demand, so asking would undo a stop.
+        with patch.object(health, '_docker') as docker:
+            check = health.check_container(docker_down=True)
+        docker.assert_not_called()
+        self.assertEqual(check.status, health.UNKNOWN)
+
+    def test_api_ok_reports_version_and_loaded_model(self):
+        gb = 1024 ** 3
+        answers = {
+            '/api/version': {'version': '0.30.8'},
+            '/api/tags': {'models': [{'model': 'llama3.1:8b'},
+                                     {'model': 'nomic-embed-text:latest'}]},
+            '/api/ps': {'models': [{'name': 'llama3.1:8b', 'size': 6 * gb,
+                                    'size_vram': 6 * gb}]},
+        }
+        with patch.object(health, '_ollama_get', side_effect=answers.__getitem__):
+            check, installed = health.check_ollama_api()
+        self.assertEqual(check.status, health.OK)
+        self.assertIn('Ollama 0.30.8', check.detail)
+        self.assertIn('llama3.1:8b (6.0GB, 100% GPU)', check.detail)
+        self.assertEqual(installed, ['llama3.1:8b', 'nomic-embed-text:latest'])
+
+    def test_api_down(self):
+        with patch.object(health, '_ollama_get',
+                          side_effect=httpx.ConnectError('Connection refused')):
+            check, installed = health.check_ollama_api()
+        self.assertEqual(check.status, health.ERROR)
+        self.assertIn('Connection refused', check.detail)
+        self.assertIsNone(installed)
+
+    def test_has_model_treats_untagged_as_latest(self):
+        self.assertTrue(health.has_model(['nomic-embed-text:latest'], 'nomic-embed-text'))
+        self.assertTrue(health.has_model(['llama3.1:8b'], 'llama3.1:8b'))
+        self.assertFalse(health.has_model(['llama3.1:70b'], 'llama3.1:8b'))
+        self.assertFalse(health.has_model(['llama3.1:8b'], 'llama3.1'))
+
+    def test_check_model(self):
+        missing = health.check_model('chat_model', 'Chat model', 'llama3.1:8b',
+                                     ['nomic-embed-text:latest'], 'Pull it:')
+        self.assertEqual(missing.status, health.ERROR)
+        self.assertEqual(missing.label, 'Chat model (llama3.1:8b)')
+        self.assertEqual(missing.command, 'docker exec ollama ollama pull llama3.1:8b')
+        unknown = health.check_model('chat_model', 'Chat model', 'llama3.1:8b', None, '')
+        self.assertEqual(unknown.status, health.UNKNOWN)
+
+    def _db(self, row=None, error=None):
+        conn = MagicMock()
+        if error:
+            conn.cursor.side_effect = error
+        else:
+            conn.cursor.return_value.__enter__.return_value.fetchone.return_value = row
+        return patch.object(health, 'connections', {'ai_lab': conn})
+
+    def test_database_ok(self):
+        with self._db(('17.5 (Ubuntu 17.5-1.pgdg24.04+1)', '0.8.4')):
+            check = health.check_database()
+        self.assertEqual(check.status, health.OK)
+        self.assertEqual(check.detail, 'PostgreSQL 17.5 · pgvector 0.8.4')
+
+    def test_database_without_pgvector(self):
+        with self._db(('17.5', None)):
+            check = health.check_database()
+        self.assertEqual(check.status, health.ERROR)
+        self.assertIn('pgvector extension is missing', check.detail)
+
+    def test_database_down(self):
+        with self._db(error=Exception('connection refused\nIs the server running?')):
+            check = health.check_database()
+        self.assertEqual(check.status, health.ERROR)
+        self.assertEqual(check.detail, 'connection refused')
+        self.assertEqual(check.command, 'pg_lsclusters')
+
+    def test_run_checks_order_and_summary(self):
+        ok = lambda key, label: health.Check(key, label, health.OK)
+        with patch.object(health, 'check_gpu', return_value=ok('gpu', 'GPU')), \
+                patch.object(health, 'check_docker', return_value=health.Check(
+                    'docker', 'Docker engine', health.ERROR)), \
+                patch.object(health, 'check_container', wraps=health.check_container) as container, \
+                patch.object(health, 'check_ollama_api', return_value=(health.Check(
+                    'api', 'Ollama API', health.ERROR), None)), \
+                patch.object(health, '_chat_model', return_value='llama3.1:8b'), \
+                patch.object(health, 'check_database', return_value=ok('database', 'DB')):
+            checks = health.run_checks()
+        container.assert_called_once_with(docker_down=True)
+        self.assertEqual([c.key for c in checks], [
+            'gpu', 'docker', 'container', 'api', 'chat_model', 'embed_model', 'database'])
+        # A bug inside one check shows as Unknown rather than breaking the page.
+        with patch.object(health, 'check_gpu', side_effect=AttributeError('boom')), \
+                patch.object(health, 'check_docker', return_value=ok('docker', 'Docker')), \
+                patch.object(health, '_docker', side_effect=AttributeError('no AF_UNIX')), \
+                patch.object(health, '_ollama_get', side_effect=httpx.ConnectError('refused')), \
+                patch.object(health, '_chat_model', return_value='llama3.1:8b'), \
+                patch.object(health, 'check_database', return_value=ok('database', 'DB')), \
+                self.assertLogs('ai_lab_chatbot.mycroft.health', 'ERROR'):
+            broken = health.run_checks()
+        self.assertEqual((broken[0].status, broken[0].detail),
+                         (health.UNKNOWN, 'The check itself failed: boom'))
+        self.assertEqual(broken[2].status, health.UNKNOWN)
+        self.assertIn('no AF_UNIX', broken[2].detail)
+
+        summary = health.summarize(checks)
+        # Unknown (container, models) means "couldn't look", not a problem.
+        self.assertFalse(summary['ok'])
+        self.assertEqual(summary['problems'], ['Docker engine', 'Ollama API'])
+
+
+class HealthCacheAndControlTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def test_cached_status_reuses_until_fresh(self):
+        checks = [health.Check('api', 'Ollama API', health.OK)]
+        with patch.object(health, 'run_checks', return_value=checks) as run:
+            self.assertTrue(health.cached_status()['ok'])
+            health.cached_status()
+            self.assertEqual(run.call_count, 1)
+            health.cached_status(fresh=True)
+            self.assertEqual(run.call_count, 2)
+
+    def test_only_listed_actions_allowed(self):
+        self.assertTrue(health.is_allowed('container', 'stop'))
+        self.assertFalse(health.is_allowed('docker', 'stop'))
+        self.assertFalse(health.is_allowed('nginx', 'restart'))
+        self.assertFalse(health.is_allowed('', ''))
+        with self.assertRaises(ValueError):
+            health.control('docker', 'stop')
+
+    def test_docker_start_uses_sudo_with_exact_command(self):
+        with patch.object(health, '_run', return_value=(0, '')) as run, \
+                patch.object(health, '_wait_for_ollama', return_value=True):
+            message = health.control('docker', 'start')
+        run.assert_called_once_with(
+            ['/usr/bin/sudo', '-n', '/usr/bin/systemctl', 'start', 'docker.service'],
+            timeout=40)
+        self.assertEqual(message, 'Started Docker. Ollama is answering.')
+
+    def test_sudoers_rule_matches_the_commands_run(self):
+        with patch.object(health, 'process_user', return_value='leo'):
+            rule = health.sudoers_rule()
+        self.assertEqual(rule, (
+            'leo ALL=(root) NOPASSWD: /usr/bin/systemctl start docker.service, '
+            '/usr/bin/systemctl restart docker.service'))
+
+    def test_docker_without_sudoers_rule(self):
+        with patch.object(health, '_run', return_value=(1, 'sudo: a password is required')):
+            with self.assertRaisesMessage(health.ControlError, 'Setting up the buttons'):
+                health.control('docker', 'restart')
+
+    def test_container_start(self):
+        cache.set(health.CACHE_KEY, {'ok': False})
+        with patch.object(health, '_docker', return_value=_docker_resp(204)) as docker, \
+                patch.object(health, '_wait_for_ollama', return_value=False):
+            message = health.control('container', 'start')
+        docker.assert_called_once_with('POST', '/containers/ollama/start',
+                                       timeout=30, params=None)
+        self.assertEqual(message, "Started the ollama container. Ollama isn't "
+                                  "answering yet. Check again in a few seconds.")
+        self.assertIsNone(cache.get(health.CACHE_KEY))
+
+    def test_container_stop_does_not_wait_for_ollama(self):
+        with patch.object(health, '_docker', return_value=_docker_resp(204)) as docker, \
+                patch.object(health, '_wait_for_ollama') as wait:
+            self.assertEqual(health.control('container', 'stop'),
+                             'Stopped the ollama container.')
+        self.assertEqual(docker.call_args.kwargs['params'], {'t': 10})
+        wait.assert_not_called()
+
+    def test_container_start_refused_by_docker(self):
+        refusal = {'message': 'failed to create task for container: '
+                              'nvidia-container-cli: initialization error'}
+        with patch.object(health, '_docker', return_value=_docker_resp(500, refusal)):
+            with self.assertRaisesMessage(health.ControlError, 'nvidia-container-cli'):
+                health.control('container', 'start')
+
+
+class HealthEndpointTests(TestCase):
+    SUMMARY = {'ok': False, 'problems': ['Ollama API'], 'checked_at': None}
+
+    def setUp(self):
+        self.user = User.objects.create_user('jen', password='pw')
+        self.staff = User.objects.create_user('leo', password='pw', is_staff=True)
+
+    def test_requires_login(self):
+        self.assertEqual(self.client.get(reverse('ai_lab_chatbot:health')).status_code, 302)
+
+    @patch('ai_lab_chatbot.mycroft.health.cached_status', return_value=SUMMARY)
+    def test_summary_without_link_for_non_staff(self, cached):
+        self.client.force_login(self.user)
+        data = self.client.get(reverse('ai_lab_chatbot:health')).json()
+        self.assertEqual((data['ok'], data['problems']), (False, ['Ollama API']))
+        self.assertIsNone(data['status_url'])
+        cached.assert_called_once_with(fresh=False)
+
+    @patch('ai_lab_chatbot.mycroft.health.cached_status', return_value=SUMMARY)
+    def test_staff_get_link_and_fresh_check(self, cached):
+        self.client.force_login(self.staff)
+        data = self.client.get(reverse('ai_lab_chatbot:health'), {'fresh': '1'}).json()
+        self.assertEqual(data['status_url'], reverse('logs_mycroft'))
+        cached.assert_called_once_with(fresh=True)

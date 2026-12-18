@@ -7,10 +7,11 @@ from django.http import (
     StreamingHttpResponse, HttpResponseBadRequest, JsonResponse, Http404,
 )
 from django.shortcuts import render, redirect
+from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from ai_lab_chatbot.models import Conversation, MycroftConfig
-from ai_lab_chatbot.mycroft import memory, tools
+from ai_lab_chatbot.mycroft import health, memory, tools
 from ai_lab_chatbot.mycroft.client import (
     stream_chat, complete_chat, list_models, supports_tools,
 )
@@ -375,6 +376,21 @@ def generate_title_view(request, conversation_id):
         conversation.save(update_fields=['title', 'updated_at'])
 
     return JsonResponse({'title': title})
+
+
+@login_required
+@require_http_methods(["GET"])
+def health_view(request):
+    """Summary for the nav bar's status dot: ok, plus the failing services'
+    names. Cached for a few seconds; `?fresh=1` (sent after a chat error) runs
+    the checks now. Only staff get the link to the full status tab."""
+    summary = health.cached_status(fresh=request.GET.get('fresh') == '1')
+    return JsonResponse({
+        'ok': summary['ok'],
+        'problems': summary['problems'],
+        'checked_at': summary['checked_at'],
+        'status_url': reverse('logs_mycroft') if request.user.is_staff else None,
+    })
 
 
 @login_required

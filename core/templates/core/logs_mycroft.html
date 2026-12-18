@@ -1,0 +1,159 @@
+{% extends 'base.html' %}
+
+{% block title %}Mycroft status - Logs - Casa{% endblock %}
+
+{% block extra_css %}
+<style>
+    .status-mark { font-size: 1.15rem; line-height: 1; }
+    .status-ok { color: var(--bs-success); }
+    .status-error { color: var(--bs-danger); }
+    .status-unknown { color: var(--bs-secondary); }
+    .check-command {
+        display: block;
+        white-space: pre-wrap;
+        word-break: break-all;
+        background: var(--bs-tertiary-bg);
+        border-radius: .25rem;
+        padding: .25rem .5rem;
+        margin-top: .25rem;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-4 px-md-4">
+    {% include 'core/_logs_nav.html' %}
+    {# The nav's status dots use this instead of fetching, so they agree with the list below. #}
+    {{ summary|json_script:"mycroft-health-initial" }}
+
+    {% for message in messages %}
+        <div class="alert alert-{% if message.level_tag == 'error' %}danger{% else %}{{ message.level_tag|default:'secondary' }}{% endif %} alert-dismissible fade show" role="alert">
+            {{ message }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    {% endfor %}
+
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+        <div>
+            {% if summary.ok %}
+                <h5 class="mb-0 text-success">
+                    <i class="bi bi-check-circle-fill me-1" aria-hidden="true"></i>Everything Mycroft needs is running
+                </h5>
+            {% else %}
+                <h5 class="mb-0 text-danger">
+                    <i class="bi bi-exclamation-octagon-fill me-1" aria-hidden="true"></i>{{ summary.problems|length }} problem{{ summary.problems|length|pluralize }}
+                </h5>
+                <div class="small text-muted">
+                    Each service needs the ones listed above it, so start with the first red one.
+                </div>
+            {% endif %}
+        </div>
+        <div class="d-flex align-items-center gap-2">
+            <span class="small text-muted">Checked at {{ summary.checked_at|date:"H:i:s" }}</span>
+            <a class="btn btn-sm btn-primary" href="{% url 'logs_mycroft' %}">
+                <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Check again
+            </a>
+        </div>
+    </div>
+
+    <div class="list-group mb-4">
+        {% for c in checks %}
+            <div class="list-group-item py-3 d-flex flex-column flex-md-row gap-2 gap-md-3 align-items-md-start">
+                <div class="d-flex gap-2 flex-grow-1" style="min-width: 0;">
+                    <span class="status-mark status-{{ c.status }}" role="img" aria-label="{{ c.status_label }}" title="{{ c.status_label }}">
+                        {% if c.status == 'ok' %}<i class="bi bi-check-circle-fill"></i>{% elif c.status == 'error' %}<i class="bi bi-x-circle-fill"></i>{% else %}<i class="bi bi-question-circle-fill"></i>{% endif %}
+                    </span>
+                    <div style="min-width: 0;">
+                        <div class="fw-semibold">{{ c.label }}</div>
+                        <div class="small text-body-secondary text-break">{{ c.detail }}</div>
+                        {% if c.hint or c.command %}
+                            <div class="small mt-1">
+                                {{ c.hint }}
+                                {% if c.command %}<code class="check-command user-select-all">{{ c.command }}</code>{% endif %}
+                            </div>
+                        {% endif %}
+                    </div>
+                </div>
+                {% if c.actions %}
+                    <form method="post" action="{% url 'logs_mycroft_action' %}" class="mycroft-control d-flex gap-1 flex-shrink-0 ms-4 ms-md-0">
+                        {% csrf_token %}
+                        <input type="hidden" name="target" value="{{ c.target }}">
+                        {% for a in c.actions %}
+                            {% if a == 'start' %}
+                                <button type="submit" name="action" value="start" class="btn btn-sm btn-success"
+                                        data-busy="Starting…">
+                                    <i class="bi bi-play-fill me-1" aria-hidden="true"></i>Start
+                                </button>
+                            {% elif a == 'restart' %}
+                                <button type="submit" name="action" value="restart" class="btn btn-sm btn-outline-primary"
+                                        data-busy="Restarting…"
+                                        {% if c.target == 'docker' %}data-confirm="Restart Docker? Every container on the server restarts with it, and Mycroft stops answering for a few seconds."{% endif %}>
+                                    <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Restart
+                                </button>
+                            {% elif a == 'stop' %}
+                                <button type="submit" name="action" value="stop" class="btn btn-sm btn-outline-danger"
+                                        data-busy="Stopping…"
+                                        data-confirm="Stop the Ollama container? Mycroft won't answer until it's started again.">
+                                    <i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop
+                                </button>
+                            {% endif %}
+                        {% endfor %}
+                    </form>
+                {% endif %}
+            </div>
+        {% endfor %}
+    </div>
+
+    <details class="small text-body-secondary">
+        <summary class="mb-2">Setting up the buttons</summary>
+        <p class="mb-2">
+            The web app runs as <code>{{ process_user }}</code>. Each button needs one thing set up on the server, once.
+        </p>
+        <p class="mb-1">
+            <strong>Ollama container:</strong> {{ process_user }} must be in the <code>docker</code> group, and gunicorn restarted after adding it:
+        </p>
+        <code class="check-command user-select-all mb-3">sudo usermod -aG docker {{ process_user }} &amp;&amp; sudo systemctl restart gunicorn-casa</code>
+        <p class="mb-1 mt-3">
+            <strong>Docker engine:</strong> starting Docker needs root, so sudo must allow exactly these commands without a password.
+            Create the file with <code>sudo visudo -f /etc/sudoers.d/casa-mycroft</code> and add this line:
+        </p>
+        <code class="check-command user-select-all">{{ sudoers_rule }}</code>
+        <p class="mt-2 mb-0">
+            If sudo then reports “no new privileges”, the <code>gunicorn-casa</code> unit has <code>NoNewPrivileges=</code> set
+            (or a sandboxing option that implies it), which blocks sudo.
+            The NVIDIA driver and PostgreSQL have no buttons: a broken driver needs a fix on the server, and if PostgreSQL were down this page couldn't load.
+        </p>
+    </details>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script>
+        (function () {
+            // Controls take a few seconds (Docker, then waiting for Ollama), so
+            // confirm the disruptive ones and lock the buttons while one runs.
+            document.querySelectorAll('form.mycroft-control').forEach(function (form) {
+                form.addEventListener('submit', function (e) {
+                    var button = e.submitter;
+                    if (!button) return;
+                    if (button.dataset.confirm && !window.confirm(button.dataset.confirm)) {
+                        e.preventDefault();
+                        return;
+                    }
+                    // A disabled button isn't submitted, so carry its value over first.
+                    var input = document.createElement('input');
+                    input.type = 'hidden';
+                    input.name = button.name;
+                    input.value = button.value;
+                    form.appendChild(input);
+                    document.querySelectorAll('form.mycroft-control button').forEach(function (b) {
+                        b.disabled = true;
+                    });
+                    button.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>' +
+                        button.dataset.busy;
+                });
+            });
+        })();
+    </script>
+{% endblock %}

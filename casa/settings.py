@@ -117,6 +117,12 @@ OLLAMA_TIMEOUT = env.int("OLLAMA_TIMEOUT", default=900)
 # (the sliding window). The full transcript is always stored and displayed.
 MYCROFT_HISTORY_WINDOW = env.int("MYCROFT_HISTORY_WINDOW", default=20)
 
+# Mycroft service status (the nav bar's status dot and Logs -> Mycroft). Ollama
+# runs in this Docker container; that tab starts, stops and restarts it through
+# Docker's socket, which needs gunicorn's user in the `docker` group.
+MYCROFT_OLLAMA_CONTAINER = env("MYCROFT_OLLAMA_CONTAINER", default="ollama")
+MYCROFT_DOCKER_SOCKET = env("MYCROFT_DOCKER_SOCKET", default="/var/run/docker.sock")
+
 # Ollama context window (tokens). Drives both the actual chat call (passed as
 # num_ctx in the request options) and the UI's "N / <budget>" percentage, so the
 # figure the user sees matches what Ollama actually allots.

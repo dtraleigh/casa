@@ -10,3 +10,19 @@
 
 <!-- Bootstrap Icons (separate package from Bootstrap core) -->
 <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+
+<style>
+    /* Mycroft status dot (nav bar, Logs tabs): grey while checking, then green or red. */
+    .mycroft-health {
+        display: inline-block;
+        width: .5rem;
+        height: .5rem;
+        margin-left: .4rem;
+        border-radius: 50%;
+        vertical-align: middle;
+        background: #6c757d;
+        transition: background-color .2s;
+    }
+    .mycroft-health.is-ok { background: #3fb950; }
+    .mycroft-health.is-down { background: #f85149; box-shadow: 0 0 0 2px rgba(248, 81, 73, .3); }
+</style>

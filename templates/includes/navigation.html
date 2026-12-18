@@ -21,7 +21,7 @@
                 <li class="nav-item dropdown">
                     <a class="nav-link dropdown-toggle {% if request.resolver_match.app_name == 'ai_lab_chatbot' %}active{% endif %}"
                        href="#" role="button" data-bs-toggle="dropdown"
-                       aria-expanded="false">Mycroft</a>
+                       aria-expanded="false">Mycroft<span class="mycroft-health" data-mycroft-health role="img" aria-label="Mycroft status: checking"></span></a>
                     <ul class="dropdown-menu dropdown-menu-dark dropdown-menu-end">
                         <li>
                             <a class="dropdown-item {% if request.resolver_match.app_name == 'ai_lab_chatbot' and request.resolver_match.url_name != 'history' %}active{% endif %}"
@@ -44,6 +44,15 @@
                                 <i class="bi bi-clock-history me-2" aria-hidden="true"></i>History
                             </a>
                         </li>
+                        {% if user.is_staff %}
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item {% if request.resolver_match.url_name == 'logs_mycroft' %}active{% endif %}"
+                               href="{% url 'logs_mycroft' %}">
+                                <i class="bi bi-cpu me-2" aria-hidden="true"></i>Service status<span class="mycroft-health" data-mycroft-health role="img" aria-label="Mycroft status: checking"></span>
+                            </a>
+                        </li>
+                        {% endif %}
                     </ul>
                 </li>
                 {% if user.is_staff %}
@@ -67,7 +76,7 @@
                     </ul>
                 </li>
                 <li class="nav-item">
-                    <a class="nav-link {% if request.resolver_match.url_name == 'logs' %}active{% endif %}"
+                    <a class="nav-link {% if request.resolver_match.url_name == 'logs' or request.resolver_match.url_name == 'logs_mycroft' %}active{% endif %}"
                        href="{% url 'logs' %}">Logs</a>
                 </li>
                 {% endif %}
@@ -78,3 +87,58 @@
         </div>
     </div>
 </nav>
+{% if user.is_authenticated %}
+<script>
+    // Mycroft status dots: green when every service Mycroft needs is up, red
+    // when one isn't. The summary is cached server-side for a few seconds, so
+    // polling is cheap; window.casaMycroftHealth.refresh() forces a fresh check.
+    (function () {
+        var URL = "{% url 'ai_lab_chatbot:health' %}";
+
+        function paint(state, label) {
+            document.querySelectorAll('[data-mycroft-health]').forEach(function (dot) {
+                dot.classList.toggle('is-ok', state === 'ok');
+                dot.classList.toggle('is-down', state === 'down');
+                dot.title = label;
+                dot.setAttribute('aria-label', label);
+            });
+        }
+
+        function show(summary) {
+            if (summary.ok) {
+                paint('ok', 'Mycroft: all services running');
+            } else {
+                paint('down', 'Mycroft problem: ' + summary.problems.join(', '));
+            }
+        }
+
+        function check(fresh) {
+            return fetch(URL + (fresh ? '?fresh=1' : ''), {
+                headers: { 'Accept': 'application/json' },
+                credentials: 'same-origin',
+            })
+                .then(function (resp) {
+                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                    return resp.json();
+                })
+                .then(show)
+                .catch(function () { paint(null, "Mycroft status: couldn't check"); });
+        }
+
+        window.casaMycroftHealth = { refresh: function () { return check(true); } };
+
+        document.addEventListener('DOMContentLoaded', function () {
+            // The Logs -> Mycroft tab embeds the result it just checked.
+            var initial = document.getElementById('mycroft-health-initial');
+            if (initial) {
+                show(JSON.parse(initial.textContent));
+            } else {
+                check(false);
+            }
+            setInterval(function () {
+                if (!document.hidden) check(false);
+            }, 60000);
+        });
+    })();
+</script>
+{% endif %}

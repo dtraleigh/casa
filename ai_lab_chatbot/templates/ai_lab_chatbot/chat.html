@@ -905,7 +905,12 @@ document.addEventListener('DOMContentLoaded', function () {
             learnFromExchange();
         }
 
-        if (notice) addNotice(notice);
+        if (notice) {
+            addNotice(notice);
+            // A failed reply is often a service being down: re-check now so the
+            // nav bar's status dot turns red instead of waiting for its next poll.
+            if (window.casaMycroftHealth) window.casaMycroftHealth.refresh();
+        }
         showCopyConvIfAny();
         setBusy(false);
     });

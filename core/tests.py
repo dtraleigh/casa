@@ -1,9 +1,12 @@
 import os
 import tempfile
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+
+from ai_lab_chatbot.mycroft import health
 
 from . import logs
 
@@ -124,3 +127,75 @@ class LogViewTests(TestCase):
         self.assertIn('attachment', resp['Content-Disposition'])
         self.assertEqual(b''.join(resp.streaming_content).decode(), SAMPLE)
         resp.close()
+
+
+CHECKS = [
+    health.Check('docker', 'Docker engine', health.OK, 'active (running)',
+                 target='docker', actions=('restart',)),
+    health.Check('container', 'Ollama container (ollama)', health.ERROR,
+                 'exited (exit code 128)', hint='Try Start.',
+                 command='docker logs --tail 50 ollama',
+                 target='container', actions=('start',)),
+]
+
+
+@patch('ai_lab_chatbot.mycroft.health.run_checks', return_value=CHECKS)
+class LogsMycroftViewTests(TestCase):
+    def setUp(self):
+        self.staff = User.objects.create_user('staff', password='pw', is_staff=True)
+        self.user = User.objects.create_user('plain', password='pw')
+
+    def test_non_staff_redirected(self, _):
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get(reverse('logs_mycroft')).status_code, 302)
+        resp = self.client.post(reverse('logs_mycroft_action'),
+                                {'target': 'container', 'action': 'start'})
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(resp['Location'].startswith(reverse('login')))
+
+    def test_staff_sees_each_service_and_its_controls(self, _):
+        self.client.force_login(self.staff)
+        resp = self.client.get(reverse('logs_mycroft'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.context['summary']['ok'])
+        self.assertContains(resp, '1 problem')
+        self.assertContains(resp, 'Ollama container (ollama)')
+        self.assertContains(resp, 'docker logs --tail 50 ollama')
+        self.assertContains(resp, 'name="action" value="start"')
+        self.assertContains(resp, 'name="action" value="restart"')
+        self.assertContains(resp, 'id="mycroft-health-initial"')
+        self.assertContains(resp, 'NOPASSWD')
+
+    def test_logs_page_links_to_tab(self, _):
+        self.client.force_login(self.staff)
+        self.assertContains(self.client.get(reverse('logs')), reverse('logs_mycroft'))
+
+    def test_action_requires_post(self, _):
+        self.client.force_login(self.staff)
+        self.assertEqual(self.client.get(reverse('logs_mycroft_action')).status_code, 405)
+
+    def test_action_rejects_unlisted(self, _):
+        self.client.force_login(self.staff)
+        for target, action in [('docker', 'stop'), ('nginx', 'restart'), ('container', 'rm')]:
+            resp = self.client.post(reverse('logs_mycroft_action'),
+                                    {'target': target, 'action': action})
+            self.assertEqual(resp.status_code, 400)
+
+    @patch('ai_lab_chatbot.mycroft.health.control',
+           return_value='Started the ollama container. Ollama is answering.')
+    def test_action_runs_and_reports(self, control, _):
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse('logs_mycroft_action'),
+                                {'target': 'container', 'action': 'start'}, follow=True)
+        control.assert_called_once_with('container', 'start')
+        self.assertRedirects(resp, reverse('logs_mycroft'))
+        self.assertContains(resp, 'Ollama is answering.')
+
+    @patch('ai_lab_chatbot.mycroft.health.control',
+           side_effect=health.ControlError('Docker refused: nvml error'))
+    def test_action_failure_reported(self, control, _):
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse('logs_mycroft_action'),
+                                {'target': 'container', 'action': 'start'}, follow=True)
+        self.assertContains(resp, "start it. Docker refused: nvml error")
+        self.assertContains(resp, 'alert-danger')
