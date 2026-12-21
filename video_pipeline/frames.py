@@ -90,9 +90,11 @@ def seek_time(seconds, data):
     return max(0.0, seconds - 0.5 / fps(data))
 
 
-def frame_command(data, source, seconds, box, output):
+def frame_command(data, source, seconds, box, output, size=None):
+    """One frame as a JPEG, fitting inside `box`, or exactly `size` (the final
+    poster, at the web copy's size)."""
     video = probe.video_stream(data) or {}
-    width, height = frame_size(data, box)
+    width, height = size or frame_size(data, box)
     filters = []
     if video.get("field_order") in encode.INTERLACED_FIELD_ORDERS:
         filters.append("bwdif=mode=send_frame")

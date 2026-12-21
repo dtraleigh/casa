@@ -4,11 +4,13 @@
     <input type="hidden" name="{{ picker.field }}" value="{{ picker.rel }}" data-vp-picked-path>
     <div class="d-flex flex-wrap align-items-center gap-2">
         <code class="text-break{% if picker.errors %} text-danger{% endif %}" data-vp-picked-display aria-labelledby="vp-{{ picker.field }}-label">{{ picker.display }}</code>
+        {% if not locked %}
         <button type="button" class="btn btn-outline-secondary btn-sm vp-tap" data-vp-browse
                 aria-expanded="false"{% if root_problem %} disabled{% endif %}>Change</button>
+        {% endif %}
     </div>
     {% for error in picker.errors %}<div class="small text-danger mt-1">{{ error }}</div>{% endfor %}
-    <div class="form-text">{{ picker.help }}</div>
+    <div class="form-text">{% if locked %}Can't change now: the file is already there.{% else %}{{ picker.help }}{% endif %}</div>
 
     <div class="border rounded p-2 mt-2" data-vp-browser hidden>
         <nav aria-label="{{ picker.label }}: current folder">

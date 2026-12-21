@@ -11,3 +11,5 @@ docs/
 .claude
 # dtr_snapshot output: copies of every dtraleigh.com post's tags.
 dtraleigh_snapshots/
+# Video pipeline card thumbnails (VIDEO_PIPELINE_THUMB_DIR).
+/media/

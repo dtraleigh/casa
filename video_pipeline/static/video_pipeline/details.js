@@ -122,6 +122,8 @@
         var pathInput = picker.querySelector('[data-vp-picked-path]');
         var shown = picker.querySelector('[data-vp-picked-display]');
         var browseButton = picker.querySelector('[data-vp-browse]');
+        // Locked after Edit details (the files are already in these folders): nothing to browse.
+        if (!browseButton) return;
         var browser = picker.querySelector('[data-vp-browser]');
         var crumbs = picker.querySelector('[data-vp-crumbs]');
         var list = picker.querySelector('[data-vp-list]');

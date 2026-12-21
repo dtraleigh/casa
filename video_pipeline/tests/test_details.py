@@ -180,10 +180,18 @@ class SaveTests(DetailsTestCase):
         self.assertContains(response, 'value="Typed name"')
 
     def test_only_while_waiting_for_details(self):
-        for state in (State.UPLOADING, State.QUEUED, State.CANCELED):
+        for state, page in ((State.UPLOADING, reverse("video_pipeline:index")),
+                            (State.CANCELED, reverse("video_pipeline:index"))):
             job = self.editing(state=state)
             response = self.post(job)
-            self.assertRedirects(response, reverse("video_pipeline:index"), fetch_redirect_response=False)
+            self.assertRedirects(response, page, fetch_redirect_response=False)
+            job.refresh_from_db()
+            self.assertEqual(job.name, "", state)
+        # After Publish, the status page.
+        for state in (State.QUEUED, State.PUBLISHING, State.FAILED):
+            job = self.editing(state=state)
+            response = self.post(job)
+            self.assertRedirects(response, reverse("video_pipeline:status", args=[job.id]), fetch_redirect_response=False)
             job.refresh_from_db()
             self.assertEqual(job.name, "", state)
 

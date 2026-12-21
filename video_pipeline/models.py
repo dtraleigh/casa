@@ -34,6 +34,8 @@ class VideoJob(models.Model):
     CANCELABLE_STATES = frozenset({State.UPLOADING, State.EDITING, State.QUEUED})
     # States in which the worker fingerprints the upload and makes its copies.
     WORK_STATES = frozenset({State.EDITING, State.QUEUED})
+    # Publish was clicked: the status page is where these are followed.
+    AFTER_PUBLISH_STATES = frozenset({State.QUEUED, State.PUBLISHING, State.FAILED, State.PUBLISHED})
     # An upload with no new chunk for this long is shown as paused.
     UPLOAD_ACTIVE_WINDOW = timedelta(minutes=5)
 
@@ -150,12 +152,35 @@ class VideoJob(models.Model):
 
     @property
     def continue_url(self):
-        """The page where the person left off, or None if there isn't one yet:
-        the details page until they're saved, then the poster page."""
+        """The page where the person left off, or None if there isn't one: the
+        details page until they're saved, then the poster page, then the review
+        page. After Publish, the status page."""
         if self.state == self.State.EDITING:
-            page = "video_pipeline:poster" if self.name else "video_pipeline:details"
+            if not self.name:
+                page = "video_pipeline:details"
+            elif self.poster_time is None:
+                page = "video_pipeline:poster"
+            else:
+                page = "video_pipeline:review"
             return reverse(page, args=[self.id])
+        if self.state in self.AFTER_PUBLISH_STATES:
+            return reverse("video_pipeline:status", args=[self.id])
         return None
+
+    @property
+    def delivered_paths(self):
+        """Where the original and the Plex copy went, in Windows form, once moved."""
+        result = {}
+        for key in ("archive", "plex"):
+            record = (self.delivered or {}).get(key) or {}
+            if record.get("state") == "done":
+                result[key] = record.get("display", "")
+        return result
+
+    @property
+    def details_locked(self):
+        """After a publish has moved a file, the folders and base name can't change."""
+        return any(((self.delivered or {}).get(key) or {}).get("state") for key in ("archive", "plex"))
 
 
 class WorkerStatus(models.Model):

@@ -14,12 +14,15 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from . import details, folders, frames, jobs, leoandjen, progress, staging, uploads
+from . import details, folders, frames, jobs, leoandjen, progress, publish, staging, uploads
 from .access import staff_api, staff_page
 from .forms import DetailsForm
 from .models import VideoJob, WorkerStatus
 
 logger = logging.getLogger(__name__)
+
+# Page 1's Recent uploads grid.
+RECENT_COUNT = 6
 
 
 @staff_page
@@ -32,9 +35,14 @@ def index_view(request):
         if job.state in VideoJob.WORK_STATES and job.probe:
             job.copies = progress.summary(job)
             job.copies_failed = bool(progress.failed_keys(job))
+    recent = list(VideoJob.objects.filter(state=VideoJob.State.PUBLISHED, published_at__isnull=False)
+                  .order_by("-published_at")[:RECENT_COUNT])
+    for job in recent:
+        job.has_thumb = publish.thumb_path(job.id).exists()
     worker = WorkerStatus.get()
     return render(request, "video_pipeline/index.html", {
         "unfinished": unfinished,
+        "recent": recent,
         "worker": worker,
         "worker_ok": bool(worker and worker.running),
         "staging_ok": staging.root_ok(),
@@ -64,9 +72,12 @@ def _pick_options(existing, selected):
 
 
 def _not_editing(request, job):
-    """A redirect to page 1 if the job isn't waiting for details or a poster."""
+    """A redirect elsewhere if the job isn't waiting for details or a poster:
+    to the status page after Publish, otherwise to page 1."""
     if job.state == VideoJob.State.EDITING:
         return None
+    if job.state in VideoJob.AFTER_PUBLISH_STATES:
+        return redirect("video_pipeline:status", job_id=job.id)
     if job.state == VideoJob.State.UPLOADING:
         messages.info(request, f"{job.display_name} hasn't finished uploading.")
     elif job.state == VideoJob.State.CANCELED:
@@ -85,8 +96,13 @@ def details_view(request, job_id):
     details.ensure_detected(job)
     options = leoandjen.options()
 
+    locked = job.details_locked
     if request.method == "POST":
-        form = DetailsForm(request.POST, options=options)
+        data = request.POST.copy()
+        if locked:
+            # The files are already in these folders, under this name.
+            data["archive_dir"], data["plex_dir"], data["base_name"] = job.archive_dir, job.plex_dir, job.base_name
+        form = DetailsForm(data, options=options)
         if form.is_valid():
             saved = details.save(job.id, form.cleaned_data)
             if saved is None:
@@ -95,7 +111,7 @@ def details_view(request, job_id):
             logger.info("Details saved for job %s (%s) by %s", job.id, job.original_filename, request.user.username)
             messages.success(request, "Details saved.")
             return redirect("video_pipeline:poster", job_id=job.id)
-        values, notes = {key: form.data.get(key, "") for key in form.fields}, {}
+        values, notes = {key: data.get(key, "") for key in form.fields}, {}
         values["albums"], values["tags"] = request.POST.getlist("albums"), request.POST.getlist("tags")
     else:
         values, notes = details.initial(job)
@@ -136,6 +152,7 @@ def details_view(request, job_id):
         "gps": (job.detected or {}).get("gps"),
         "pickers": pickers,
         "root_problem": root_problem,
+        "locked": locked,
         "archive_filename": folders.safe_filename(job.original_filename),
     })
 
@@ -183,8 +200,8 @@ def poster_view(request, job_id):
                 saved.last_activity_at = timezone.now()
                 saved.save(update_fields=["poster_time", "last_activity_at"])
             logger.info("Poster frame for job %s set to %.3f s by %s", job.id, seconds, request.user.username)
-            messages.success(request, f"Poster frame saved: {_clock(seconds)}. Review and Publish are the next part to be built.")
-            return redirect("video_pipeline:poster", job_id=job.id)
+            messages.success(request, f"Poster frame saved: {_clock(seconds)}.")
+            return redirect("video_pipeline:review", job_id=job.id)
 
     current = job.poster_time if job.poster_time is not None else frames.default_time(data)
     frame_url = reverse("video_pipeline:frame", args=[job.id])
@@ -272,6 +289,7 @@ def status_json_view(request, job_id):
         "busy": progress.busy(job),
         "failed": bool(progress.failed_keys(job)),
         "worker": {"running": bool(worker and worker.running), "activity": worker.activity if worker else ""},
+        "publish": {"steps": publish.display_steps(job), "error": job.error, "field_errors": job.field_errors},
     })
 
 

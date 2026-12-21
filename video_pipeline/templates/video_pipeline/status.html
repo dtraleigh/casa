@@ -1,0 +1,127 @@
+{% extends 'video_pipeline/base.html' %}
+{% load static video_pipeline_tags %}
+
+{% block vp_title %}Status · {{ job.display_name }}{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<style>
+    .vp-step { display: flex; gap: .75rem; align-items: flex-start; }
+    .vp-step-icon { flex: 0 0 1.5rem; text-align: center; font-size: 1.1rem; line-height: 1.5; }
+    .vp-step[data-state="pending"] .vp-step-title { color: var(--bs-secondary-color); }
+    .vp-paths code { color: var(--bs-body-color); word-break: break-all; }
+</style>
+{% endblock %}
+
+{% block vp_content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{% url 'video_pipeline:index' %}">Videos</a></li>
+        <li class="breadcrumb-item active text-break" aria-current="page">{{ job.display_name }}</li>
+    </ol>
+</nav>
+<h1 class="h3 mb-1 text-break">{{ job.display_name }}</h1>
+<p class="mb-4">
+    <span class="badge {% if job.state == 'published' %}text-bg-success{% elif job.state == 'failed' %}text-bg-danger{% else %}text-bg-primary{% endif %}">{{ job.get_state_display }}</span>
+    <span class="text-body-secondary small ms-1">{{ job.original_filename }}{% if job.published_at %} · published {{ job.published_at|date:"N j, Y, g:i a" }}{% endif %}</span>
+</p>
+
+{% if watching %}{% include 'video_pipeline/_worker_warning.html' %}{% endif %}
+
+{% if job.state == 'published' %}
+<section class="card mb-4 border-success" aria-labelledby="vp-done-title">
+    <div class="card-body">
+        <h2 class="h5 card-title" id="vp-done-title">Published</h2>
+        <dl class="row vp-paths mb-0">
+            <dt class="col-sm-2">leoandjen</dt>
+            <dd class="col-sm-10">{% if job.leoandjen_url %}<a href="{{ job.leoandjen_url }}" target="_blank" rel="noopener">{{ job.leoandjen_url }}</a>{% else %}—{% endif %}</dd>
+            <dt class="col-sm-2">Archive</dt><dd class="col-sm-10"><code>{{ paths.archive|default:"—" }}</code></dd>
+            <dt class="col-sm-2">Plex</dt><dd class="col-sm-10 mb-0"><code>{{ paths.plex|default:"—" }}</code></dd>
+        </dl>
+    </div>
+</section>
+{% endif %}
+
+{% if job.state == 'failed' %}
+<section class="card mb-4 border-danger" aria-labelledby="vp-failed-title">
+    <div class="card-body">
+        <h2 class="h5 card-title text-danger" id="vp-failed-title">Publishing stopped</h2>
+        <p class="text-break">{{ job.error }}</p>
+        {% if job.field_errors %}
+        <ul class="text-danger small">
+            {% for field, errors in job.field_errors.items %}{% for error in errors %}
+            <li>{% if field != '__all__' %}<strong>{{ field }}</strong>: {% endif %}{{ error }}</li>
+            {% endfor %}{% endfor %}
+        </ul>
+        {% endif %}
+        <div class="d-flex flex-wrap gap-2">
+            {% if job.field_errors %}
+            <form method="post" action="{% url 'video_pipeline:edit' job.id %}" class="m-0">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-primary vp-tap">Edit details and retry</button>
+            </form>
+            {% endif %}
+            <form method="post" action="{% url 'video_pipeline:retry' job.id %}" class="m-0">
+                {% csrf_token %}
+                <button type="submit" class="btn {% if job.field_errors %}btn-outline-primary{% else %}btn-primary{% endif %} vp-tap">Retry</button>
+            </form>
+            <form method="post" action="{% url 'video_pipeline:discard' job.id %}" class="m-0"
+                  data-vp-confirm="Discard {{ job.display_name }}? Its staging files{% if paths.plex %} and the Plex copy ({{ paths.plex }}){% endif %} are deleted.{% if archived_at %} The archived original is kept at {{ archived_at }}.{% endif %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-outline-danger vp-tap">Discard</button>
+            </form>
+        </div>
+    </div>
+</section>
+{% endif %}
+
+<section class="card mb-4" id="vp-steps" aria-labelledby="vp-steps-title"
+         data-status-url="{% url 'video_pipeline:status_json' job.id %}" data-state="{{ job.state }}"
+         data-watching="{{ watching|yesno:'1,0' }}">
+    <div class="card-body">
+        <h2 class="h6 card-title" id="vp-steps-title">Steps</h2>
+        <ol class="list-unstyled mb-0">
+            {% for step in steps %}
+            <li class="vp-step py-2{% if not forloop.last %} border-bottom{% endif %}" data-vp-step-row="{{ step.key }}" data-state="{{ step.state }}">
+                <span class="vp-step-icon" data-vp-step-icon aria-hidden="true">{% include 'video_pipeline/_step_icon.html' with state=step.state %}</span>
+                <div class="flex-grow-1" style="min-width: 0">
+                    <div class="vp-step-title fw-semibold">{{ forloop.counter }}. {{ step.title }}
+                        <span class="visually-hidden" data-vp-step-state>({{ step.state }})</span></div>
+                    <div class="small text-body-secondary text-break" data-vp-step-detail>{{ step.detail }}</div>
+                </div>
+            </li>
+            {% endfor %}
+        </ol>
+        {% if copies_failed and job.state == 'queued' %}
+        <form method="post" action="{% url 'video_pipeline:retry_encode' job.id %}" class="mt-3 mb-0">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-outline-primary btn-sm vp-tap">Retry the failed copy</button>
+        </form>
+        {% endif %}
+    </div>
+</section>
+
+<div class="d-flex flex-wrap gap-2">
+    <a class="btn btn-outline-secondary vp-tap d-inline-flex align-items-center" href="{% url 'video_pipeline:index' %}">Back to Videos</a>
+    {% if job.can_cancel %}
+    <form method="post" action="{% url 'video_pipeline:cancel' job.id %}" class="m-0"
+          data-vp-confirm="Cancel {{ job.display_name }} and delete its files? Nothing has been delivered yet.">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-outline-danger vp-tap">Cancel</button>
+    </form>
+    {% endif %}
+</div>
+
+<template id="vp-step-icons">
+    <span data-icon="pending">{% include 'video_pipeline/_step_icon.html' with state='pending' %}</span>
+    <span data-icon="running">{% include 'video_pipeline/_step_icon.html' with state='running' %}</span>
+    <span data-icon="done">{% include 'video_pipeline/_step_icon.html' with state='done' %}</span>
+    <span data-icon="failed">{% include 'video_pipeline/_step_icon.html' with state='failed' %}</span>
+</template>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'video_pipeline/videos.js' %}"></script>
+    <script src="{% static 'video_pipeline/status.js' %}"></script>
+{% endblock %}

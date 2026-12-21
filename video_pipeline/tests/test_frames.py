@@ -112,7 +112,8 @@ class PosterPageTests(StagingMixin, TestCase):
     def test_use_this_frame(self):
         job = self.job(last_activity_at=timezone.now() - timedelta(days=1))
         response = self.client.post(self.url(job), {"poster_time": "12.3456"})
-        self.assertRedirects(response, self.url(job), fetch_redirect_response=False)
+        # On to the review page.
+        self.assertRedirects(response, reverse("video_pipeline:review", args=[job.id]), fetch_redirect_response=False)
         job.refresh_from_db()
         self.assertEqual((job.poster_time, job.stage), (12.346, "ready to publish"))
         self.assertLess(timezone.now() - job.last_activity_at, timedelta(minutes=1))
@@ -132,8 +133,7 @@ class PosterPageTests(StagingMixin, TestCase):
     def test_only_while_waiting_for_details(self):
         for state in (State.UPLOADING, State.QUEUED, State.CANCELED):
             job = self.job(state=state)
-            self.assertRedirects(self.client.get(self.url(job)), reverse("video_pipeline:index"),
-                                 fetch_redirect_response=False)
+            self.assertEqual(self.client.get(self.url(job)).status_code, 302, state)
             self.client.post(self.url(job), {"poster_time": "5"})
             job.refresh_from_db()
             self.assertIsNone(job.poster_time, state)

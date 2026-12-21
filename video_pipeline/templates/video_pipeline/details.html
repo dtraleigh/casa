@@ -79,6 +79,16 @@
         {% if form.errors %}
         <div class="alert alert-danger" role="alert">Nothing was saved yet. Fix the fields marked below.</div>
         {% endif %}
+        {% if job.field_errors %}
+        <div class="alert alert-warning" role="alert">
+            <strong>leoandjen turned these details down:</strong>
+            <ul class="mb-0">
+                {% for field, errors in job.field_errors.items %}{% for error in errors %}
+                <li>{% if field != '__all__' %}<strong>{{ field }}</strong>: {% endif %}{{ error }}</li>
+                {% endfor %}{% endfor %}
+            </ul>
+        </div>
+        {% endif %}
 
         <div class="vp-form-section">
             <div class="mb-3">
@@ -178,7 +188,7 @@
 
             <div class="mb-3">
                 <label class="form-label" for="id_base_name">Base filename</label>
-                <input type="text" name="base_name" id="id_base_name" maxlength="200" required
+                <input type="text" name="base_name" id="id_base_name" maxlength="200" required{% if locked %} readonly{% endif %}
                        class="form-control{% if form.base_name.errors %} is-invalid{% endif %}" value="{{ values.base_name }}">
                 {% for error in form.base_name.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
                 <div class="form-text">Names the Plex copy and the web files. Characters Windows can't use become _.</div>

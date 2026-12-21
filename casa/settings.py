@@ -192,6 +192,14 @@ VIDEO_PIPELINE_MAX_FPS = env.int("VIDEO_PIPELINE_MAX_FPS", default=60)
 # The Plex copy is a remux (the video stream copied as is: fast and lossless)
 # when the source is H.264, 8-bit, SDR and at a constant standard frame rate.
 VIDEO_PIPELINE_PLEX_REMUX = env.bool("VIDEO_PIPELINE_PLEX_REMUX", default=True)
+# leoandjen's pipeline API (its videos/api.py). The token is the same value as
+# VIDEO_PIPELINE_API_TOKEN in leoandjen's .env; empty means not set up, and
+# then nothing can be published. Its name contains TOKEN, so Django's debug
+# page hides it.
+LEOANDJEN_VIDEOS_API_URL = env("LEOANDJEN_VIDEOS_API_URL", default="https://www.leoandjen.com/videos/api/")
+LEOANDJEN_VIDEOS_API_TOKEN = env("LEOANDJEN_VIDEOS_API_TOKEN", default="")
+# Card thumbnails for page 1's Recent uploads. Created on first use; gitignored.
+VIDEO_PIPELINE_THUMB_DIR = env("VIDEO_PIPELINE_THUMB_DIR", default=str(BASE_DIR / "media" / "video_pipeline"))
 # The poster page starts here, or at the middle of a clip shorter than twice this.
 VIDEO_PIPELINE_DEFAULT_POSTER_SECONDS = env.float("VIDEO_PIPELINE_DEFAULT_POSTER_SECONDS", default=3)
 # HDR sources. "tonemap": the Plex copy is SDR H.264, which the Shield plays

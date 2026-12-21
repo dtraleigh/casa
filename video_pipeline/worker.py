@@ -35,7 +35,8 @@ from datetime import timedelta
 from django.db import connection, transaction
 from django.utils import timezone
 
-from . import encode, jobs, probe, progress, staging
+from . import encode, jobs, probe, progress, publish, staging
+from .interrupts import Abandon, Stop
 from .models import VideoJob, WorkerStatus
 
 logger = logging.getLogger(__name__)
@@ -57,14 +58,7 @@ ENCODE_TIMEOUT_PER_VIDEO_SECOND = 40
 LOCK_KEY = 0x76696465_6f776b  # "videowk"
 
 _EOF = object()
-
-
-class Stop(Exception):
-    """The worker is shutting down."""
-
-
-class Abandon(Exception):
-    """The job was canceled, deleted, or moved on, mid-task."""
+PUBLISH = "publish"
 
 
 class TaskFailed(Exception):
@@ -288,7 +282,21 @@ class Worker:
     # ---- Claiming and running tasks
 
     def claim(self):
-        """Mark the oldest job's next task as running. Returns (job, key) or None."""
+        """The next task, marked as started: publishing a queued job whose
+        copies are ready comes first, then the oldest job's next fingerprint
+        or copy. Returns (job, key) or None; key "publish" for a publish."""
+        queued = (VideoJob.objects.filter(state=VideoJob.State.QUEUED)
+                  .order_by("created_at").values_list("id", flat=True))
+        for job_id in queued:
+            with transaction.atomic():
+                job = (VideoJob.objects.select_for_update(skip_locked=True)
+                       .filter(pk=job_id, state=VideoJob.State.QUEUED).first())
+                if job is None or any(progress.entry(job, key)["state"] != progress.DONE for key in progress.KEYS):
+                    continue
+                job.state = VideoJob.State.PUBLISHING
+                job.save(update_fields=["state"])
+                return job, PUBLISH
+
         candidates = (VideoJob.objects.filter(state__in=VideoJob.WORK_STATES)
                       .order_by("created_at").values_list("id", flat=True))
         for job_id in candidates:
@@ -311,6 +319,9 @@ class Worker:
         if claimed is None:
             return False
         job, key = claimed
+        if key == PUBLISH:
+            self.publish(job)
+            return True
         label = f"{progress.TITLES[key]} of {job.display_name} (job {job.id})"
         self.set_activity(f"{progress.TITLES[key]}: {job.display_name}")
         task = {progress.HASH: self.make_hash, progress.PLEX: self.make_plex, progress.WEB: self.make_web}[key]
@@ -331,6 +342,24 @@ class Worker:
             logger.exception("The %s failed unexpectedly", label)
             self.fail(job.id, key, f"Unexpected error: {exc}")
         return True
+
+    def publish(self, job):
+        """The publish steps (publish.py). A shutdown puts the job back in the
+        queue, and the next attempt carries on from the step it reached."""
+        self.set_activity(f"Publishing: {job.display_name}")
+        logger.info("Publishing job %s (%s)", job.id, job.display_name)
+        publisher = publish.Publisher(self, job)
+        try:
+            publisher.run()
+        except Stop:
+            publisher.interrupted()
+            logger.info("Stopped publishing job %s: the worker is shutting down. It carries on next time.", job.id)
+            raise
+        except Abandon as exc:
+            logger.info("Stopped publishing job %s: %s", job.id, exc)
+        except Exception as exc:
+            logger.exception("Publishing job %s failed unexpectedly", job.id)
+            publisher.crashed(exc)
 
     def update(self, job_id, key, job_fields=None, **fields):
         """Merge `fields` into the job's entry for `key`, under the row lock.

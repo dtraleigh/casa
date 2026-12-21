@@ -1,0 +1,101 @@
+{% extends 'video_pipeline/base.html' %}
+{% load static video_pipeline_tags %}
+
+{% block vp_title %}Review · {{ job.display_name }}{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<style>
+    .vp-review dt { font-weight: 500; color: var(--bs-secondary-color); }
+    .vp-review code { color: var(--bs-body-color); word-break: break-all; }
+    .vp-poster-review { display: block; width: 100%; height: auto; border-radius: var(--bs-border-radius); background: #000; }
+</style>
+{% endblock %}
+
+{% block vp_content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{% url 'video_pipeline:index' %}">Videos</a></li>
+        <li class="breadcrumb-item text-break"><a href="{% url 'video_pipeline:details' job.id %}">{{ job.display_name }}</a></li>
+        <li class="breadcrumb-item active" aria-current="page">Review</li>
+    </ol>
+</nav>
+<h1 class="h3 mb-1 text-break">Review {{ job.display_name }}</h1>
+<p class="text-body-secondary mb-4">Check everything, then Publish. You can close the page afterwards: the worker does the rest.</p>
+
+{% include 'video_pipeline/_worker_warning.html' %}
+{% if not leoandjen_ready %}
+<div class="alert alert-danger" role="alert">
+    Casa can't reach leoandjen yet: <code>LEOANDJEN_VIDEOS_API_TOKEN</code> isn't set in its <code>.env</code>.
+    Publishing would stop at "Checking destinations".
+</div>
+{% endif %}
+
+<div class="row g-4 mb-4">
+    <div class="col-lg-7">
+        <section class="card h-100" aria-labelledby="vp-review-details">
+            <div class="card-body">
+                <h2 class="h6 card-title" id="vp-review-details">Details <a class="small fw-normal ms-2" href="{% url 'video_pipeline:details' job.id %}">Change</a></h2>
+                <dl class="row vp-review mb-0">
+                    <dt class="col-sm-3">Name</dt><dd class="col-sm-9 text-break">{{ job.name }}</dd>
+                    <dt class="col-sm-3">Date taken</dt><dd class="col-sm-9">{{ job.date_shot|date:"N j, Y" }}</dd>
+                    <dt class="col-sm-3">Description</dt><dd class="col-sm-9 text-break">{{ job.description|default:"—"|linebreaksbr }}</dd>
+                    <dt class="col-sm-3">Albums</dt>
+                    <dd class="col-sm-9">
+                        {% for name, new in albums %}<span class="badge text-bg-light border me-1">{{ name }}{% if new %} <span class="badge text-bg-info">new</span>{% endif %}</span>{% endfor %}
+                    </dd>
+                    <dt class="col-sm-3">Tags</dt>
+                    <dd class="col-sm-9">
+                        {% for name, new in tags %}<span class="badge text-bg-light border me-1">{{ name }}{% if new %} <span class="badge text-bg-info">new</span>{% endif %}</span>{% empty %}—{% endfor %}
+                    </dd>
+                    <dt class="col-sm-3">Coordinates</dt>
+                    <dd class="col-sm-9">{% if job.lat is not None %}{{ job.lat }}, {{ job.lon }}{% else %}—{% endif %}</dd>
+                </dl>
+            </div>
+        </section>
+    </div>
+    <div class="col-lg-5">
+        <section class="card h-100" aria-labelledby="vp-review-poster">
+            <div class="card-body">
+                <h2 class="h6 card-title" id="vp-review-poster">Poster <a class="small fw-normal ms-2" href="{% url 'video_pipeline:poster' job.id %}">Change</a></h2>
+                <img class="vp-poster-review" src="{{ poster_url }}" width="{{ poster_size.0 }}" height="{{ poster_size.1 }}"
+                     alt="The poster frame, at {{ job.poster_time|stringformat:'.3f' }} s">
+                <p class="small text-body-secondary mt-2 mb-0">Made at the web copy's size when publishing.</p>
+            </div>
+        </section>
+    </div>
+</div>
+
+<section class="card mb-4" aria-labelledby="vp-review-files">
+    <div class="card-body">
+        <h2 class="h6 card-title" id="vp-review-files">Where the files go</h2>
+        <dl class="row vp-review small mb-0">
+            <dt class="col-sm-2">Archive</dt><dd class="col-sm-10"><code>{{ archive_path }}</code></dd>
+            <dt class="col-sm-2">Plex</dt><dd class="col-sm-10"><code>{{ plex_path }}</code></dd>
+            <dt class="col-sm-2">Web</dt>
+            <dd class="col-sm-10 mb-0">leoandjen.com/videos ← <code>{{ job.base_name }}_web.mp4 + {{ job.base_name }}_web.jpg</code></dd>
+        </dl>
+        <p class="small text-body-secondary mt-2 mb-0">A name that's already taken in a folder gets " (2)" rather than replacing the file there.</p>
+    </div>
+</section>
+
+<div class="mb-4">{% include 'video_pipeline/_copies.html' %}</div>
+
+<form method="post" class="d-flex flex-wrap align-items-center gap-2 mb-4">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-primary btn-lg vp-tap">Publish</button>
+    <a class="btn btn-outline-secondary vp-tap d-inline-flex align-items-center" href="{% url 'video_pipeline:poster' job.id %}">Back to the poster</a>
+    {% if busy %}<span class="small text-body-secondary">You can publish now: it waits for the copies to finish.</span>{% endif %}
+    <button type="submit" form="vp-cancel" class="btn btn-outline-danger vp-tap ms-sm-auto">Cancel upload</button>
+</form>
+
+<form method="post" action="{% url 'video_pipeline:cancel' job.id %}" id="vp-cancel" class="d-none"
+      data-vp-confirm="Cancel {{ job.display_name }} and delete its files?">
+    {% csrf_token %}
+</form>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'video_pipeline/videos.js' %}"></script>
+{% endblock %}

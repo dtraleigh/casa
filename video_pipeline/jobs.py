@@ -1,4 +1,5 @@
-"""State changes that delete files: Cancel, and the cleanup check.
+"""State changes: Publish, Retry, Edit details, Discard and Cancel, and the
+cleanup check.
 
 Staging files are deleted after the state change commits, so a rolled-back
 transaction never leaves a live job without its files.
@@ -6,12 +7,13 @@ transaction never leaves a live job without its files.
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
+from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import staging
+from . import folders, leoandjen, staging
 from .models import VideoJob
 
 logger = logging.getLogger(__name__)
@@ -57,6 +59,140 @@ def cancel(job_id, reason="", by=None):
     logger.info("Canceled job %s (%s)%s%s", job.id, job.original_filename,
                 f" by {by}" if by else "", f": {reason}" if reason else "")
     return job
+
+
+def publish_problems(job):
+    """What has to be fixed before Publish, as (page, message) pairs."""
+    problems = []
+    if not job.name or not job.date_shot or not (job.album_ids or job.new_album_names):
+        problems.append(("details", "The details aren't complete."))
+    elif not job.details_locked:
+        for rel, label in ((job.archive_dir, "archive"), (job.plex_dir, "Plex")):
+            if not folders.exists(rel):
+                problems.append(("details", f"The {label} folder, {folders.display(rel)}, can't be found."))
+    if job.poster_time is None:
+        problems.append(("poster", "No poster frame is picked."))
+    return problems
+
+
+def publish(job_id):
+    """Queue an editing job for publishing. The worker takes it once its copies
+    are ready. Raises StateError if it isn't waiting for Publish, or isn't ready."""
+    with transaction.atomic():
+        job = VideoJob.objects.select_for_update().get(pk=job_id)
+        if job.state != VideoJob.State.EDITING:
+            raise StateError(f"{job.display_name} is {job.get_state_display().lower()}, so it can't be published now.")
+        problems = publish_problems(job)
+        if problems:
+            raise StateError(" ".join(message for _, message in problems))
+        delivered = dict(job.delivered or {})
+        steps = dict(delivered.get("steps") or {})
+        # After Edit details: a new poster time means a new poster, and the
+        # failed steps run again.
+        if (delivered.get("poster") or {}).get("time") != job.poster_time:
+            steps.pop("poster", None)
+        for key, step in list(steps.items()):
+            if step.get("state") != "done":
+                steps.pop(key)
+        delivered["steps"] = steps
+        job.delivered = delivered
+        job.state = VideoJob.State.QUEUED
+        job.error = ""
+        job.field_errors = {}
+        job.last_activity_at = timezone.now()
+        job.save(update_fields=["delivered", "state", "error", "field_errors", "last_activity_at"])
+    logger.info("Job %s (%s) queued for publishing", job.id, job.display_name)
+    return job
+
+
+def retry_publish(job_id):
+    """A failed publish goes back in the queue, to carry on from the step that failed."""
+    with transaction.atomic():
+        job = VideoJob.objects.select_for_update().get(pk=job_id)
+        if job.state != VideoJob.State.FAILED:
+            raise StateError(f"{job.display_name} hasn't failed, so there's nothing to retry.")
+        steps = {key: step for key, step in ((job.delivered or {}).get("steps") or {}).items()
+                 if step.get("state") == "done"}
+        job.delivered = {**(job.delivered or {}), "steps": steps}
+        job.state = VideoJob.State.QUEUED
+        job.error = ""
+        job.field_errors = {}
+        job.last_activity_at = timezone.now()
+        job.save(update_fields=["delivered", "state", "error", "field_errors", "last_activity_at"])
+    logger.info("Job %s (%s) retrying its publish", job.id, job.display_name)
+    return job
+
+
+def edit_details(job_id):
+    """A publish leoandjen turned down goes back to the details page. The
+    folders and base name stay as they are: the files are already there."""
+    with transaction.atomic():
+        job = VideoJob.objects.select_for_update().get(pk=job_id)
+        if job.state != VideoJob.State.FAILED:
+            raise StateError(f"{job.display_name} hasn't failed, so its details can't be reopened.")
+        job.state = VideoJob.State.EDITING
+        job.error = ""
+        job.last_activity_at = timezone.now()
+        job.save(update_fields=["state", "error", "last_activity_at"])
+    return job
+
+
+def discard(job_id, by=None):
+    """Give up on a failed publish. Returns (job, "published" | "discarded").
+
+    First leoandjen is asked whether the video got there after all (a lost
+    answer): then the job is marked published instead. Otherwise staging is
+    deleted, and so is the Plex copy if it was already moved. The archived
+    original is kept. Raises leoandjen.LeoandjenError if leoandjen can't be
+    asked, so nothing is discarded on a guess."""
+    with transaction.atomic():
+        job = VideoJob.objects.select_for_update().get(pk=job_id)
+        if job.state != VideoJob.State.FAILED:
+            raise StateError(f"{job.display_name} hasn't failed, so it can't be discarded.")
+        delivered = job.delivered or {}
+        existing = leoandjen.find(job.id) if (delivered.get("leoandjen") or {}).get("attempted") else None
+        if existing:
+            job.state = VideoJob.State.PUBLISHED
+            job.published_at = timezone.now()
+            job.leoandjen_video_id, job.leoandjen_url = existing["id"], existing["url"]
+            job.error = ""
+            job.field_errors = {}
+            job.save(update_fields=["state", "published_at", "leoandjen_video_id", "leoandjen_url",
+                                    "error", "field_errors"])
+            _thumbnail_from_staging(job)
+            delete_staging_after_commit(job.id)
+            outcome = "published"
+        else:
+            plex = (delivered.get("plex") or {}).get("path")
+            if plex:
+                _delete_delivered_after_commit(Path(plex))
+            end_job(job, "Discarded after a failed publish.")
+            outcome = "discarded"
+    logger.info("Job %s (%s) %s%s", job.id, job.original_filename,
+                "found on leoandjen, so marked published" if outcome == "published" else "discarded",
+                f" by {by}" if by else "")
+    return job, outcome
+
+
+def _thumbnail_from_staging(job):
+    from .publish import make_thumbnail, poster_path, thumb_path
+    poster = poster_path(job.id)
+    if poster.exists() and not thumb_path(job.id).exists():
+        make_thumbnail(poster, thumb_path(job.id))
+
+
+def _delete_delivered_after_commit(path):
+    """Delete a file the pipeline delivered (the Plex copy), if it's under the root."""
+    def delete():
+        try:
+            if path.resolve().is_relative_to(folders.root().resolve()):
+                path.unlink(missing_ok=True)
+                logger.info("Deleted %s", path)
+            else:
+                logger.warning("Not deleting %s: it isn't under the archive root", path)
+        except OSError as exc:
+            logger.warning("Couldn't delete %s: %s", path, exc)
+    transaction.on_commit(delete, robust=True)
 
 
 def cleanup(now=None):

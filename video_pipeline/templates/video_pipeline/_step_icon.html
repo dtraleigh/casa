@@ -1,0 +1,1 @@
+{% if state == 'done' %}<i class="bi bi-check-circle-fill text-success"></i>{% elif state == 'failed' %}<i class="bi bi-x-circle-fill text-danger"></i>{% elif state == 'running' %}<span class="spinner-border spinner-border-sm text-primary" role="presentation"></span>{% else %}<i class="bi bi-circle text-body-tertiary"></i>{% endif %}

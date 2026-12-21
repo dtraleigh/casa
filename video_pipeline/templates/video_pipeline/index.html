@@ -78,10 +78,24 @@
                     {% if job.copies %}
                     <div class="small {% if job.copies_failed %}text-danger{% else %}text-body-secondary{% endif %} mt-1">{{ job.copies|capfirst }}</div>
                     {% endif %}
+                    {% if job.state == 'failed' and job.error %}
+                    <div class="small text-danger mt-1 text-break">{{ job.error }}</div>
+                    {% endif %}
                 </div>
                 <div class="d-flex flex-wrap gap-2 flex-shrink-0">
                     {% if job.continue_url %}
-                        <a class="btn btn-primary btn-sm vp-tap d-inline-flex align-items-center" href="{{ job.continue_url }}">Continue</a>
+                        <a class="btn btn-primary btn-sm vp-tap d-inline-flex align-items-center" href="{{ job.continue_url }}">{% if job.state == 'editing' %}Continue{% else %}Status{% endif %}</a>
+                    {% endif %}
+                    {% if job.state == 'failed' %}
+                        <form method="post" action="{% url 'video_pipeline:retry' job.id %}" class="m-0">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-outline-primary btn-sm vp-tap">Retry</button>
+                        </form>
+                        <form method="post" action="{% url 'video_pipeline:discard' job.id %}" class="m-0"
+                              data-vp-confirm="Discard {{ job.display_name }}? Its staging files{% if job.delivered_paths.plex %} and the Plex copy ({{ job.delivered_paths.plex }}){% endif %} are deleted.{% if job.delivered_paths.archive %} The archived original is kept at {{ job.delivered_paths.archive }}.{% endif %}">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-outline-danger btn-sm vp-tap">Discard</button>
+                        </form>
                     {% endif %}
                     {% if job.copies_failed %}
                         <form method="post" action="{% url 'video_pipeline:retry_encode' job.id %}" class="m-0">
@@ -111,6 +125,32 @@
         </li>
         {% endfor %}
     </ul>
+</section>
+{% endif %}
+
+{% if recent %}
+<section class="mb-4" aria-labelledby="vp-recent-title">
+    <h2 class="h5" id="vp-recent-title">Recent uploads</h2>
+    <div class="row row-cols-1 row-cols-sm-2 row-cols-lg-3 g-3">
+        {% for job in recent %}
+        <div class="col">
+            <a class="card h-100 text-decoration-none vp-card" href="{% url 'video_pipeline:status' job.id %}">
+                {% if job.has_thumb %}
+                <img class="card-img-top vp-card-img" src="{% url 'video_pipeline:thumb' job.id %}" alt="" loading="lazy">
+                {% else %}
+                <div class="card-img-top vp-card-img d-flex align-items-center justify-content-center text-body-tertiary">
+                    <i class="bi bi-film fs-1" aria-hidden="true"></i>
+                </div>
+                {% endif %}
+                <div class="card-body">
+                    <div class="fw-semibold text-body text-break">{{ job.name }}</div>
+                    <div class="small text-body-secondary text-break">{{ job.original_filename }}</div>
+                    <div class="small text-body-secondary">Taken {{ job.date_shot|date:"N j, Y" }}</div>
+                </div>
+            </a>
+        </div>
+        {% endfor %}
+    </div>
 </section>
 {% endif %}
 {% endblock %}

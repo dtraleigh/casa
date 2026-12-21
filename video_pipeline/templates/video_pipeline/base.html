@@ -18,6 +18,9 @@
     /* Large tap targets on phones. */
     .vp-tap { min-height: 44px; }
     .vp-facts dt { font-weight: 500; color: var(--bs-secondary-color); }
+    /* Page 1's Recent uploads cards: every image 16:9, cropped to fill. */
+    .vp-card-img { aspect-ratio: 16 / 9; object-fit: cover; background: var(--bs-tertiary-bg); }
+    .vp-card:hover { border-color: var(--bs-primary); }
 </style>
 {% endblock %}
 
