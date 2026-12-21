@@ -3,6 +3,18 @@
 
 {% block vp_title %}{{ job.display_name }}{% endblock %}
 
+{% block extra_css %}
+{{ block.super }}
+<link href="https://cdn.jsdelivr.net/npm/tom-select@2.7.0/dist/css/tom-select.bootstrap5.min.css" rel="stylesheet">
+<style>
+    .vp-form-section + .vp-form-section { border-top: 1px solid var(--bs-border-color); padding-top: 1.25rem; margin-top: 1.25rem; }
+    .vp-folder-list { max-height: 50vh; overflow-y: auto; }
+    .vp-preview dt { font-weight: 500; color: var(--bs-secondary-color); }
+    .vp-preview code, [data-vp-picked-display] { color: var(--bs-body-color); word-break: break-all; }
+    .ts-wrapper.is-invalid .ts-control { border-color: var(--bs-form-invalid-border-color); }
+</style>
+{% endblock %}
+
 {% block vp_content %}
 <nav aria-label="breadcrumb">
     <ol class="breadcrumb">
@@ -14,59 +26,191 @@
 
 {% include 'video_pipeline/_worker_warning.html' %}
 
-<section class="card mb-4" aria-labelledby="vp-facts-title">
-    <div class="card-body">
-        <h2 class="h6 card-title" id="vp-facts-title">The video</h2>
-        <dl class="row vp-facts mb-0">
-            <dt class="col-5 col-sm-3">Duration</dt>
-            <dd class="col-7 col-sm-9">{{ facts.duration|duration|default:"unknown" }}</dd>
+<div class="row g-4 mb-4">
+    <div class="col-lg-6">
+        <section class="card h-100" aria-labelledby="vp-facts-title">
+            <div class="card-body">
+                <h2 class="h6 card-title" id="vp-facts-title">The video</h2>
+                <dl class="row vp-facts mb-0">
+                    <dt class="col-5 col-sm-4">Duration</dt>
+                    <dd class="col-7 col-sm-8">{{ facts.duration|duration|default:"unknown" }}</dd>
 
-            <dt class="col-5 col-sm-3">Resolution</dt>
-            <dd class="col-7 col-sm-9">
-                {% if facts.width and facts.height %}{{ facts.width }} × {{ facts.height }}{% if facts.height > facts.width %} (portrait){% endif %}{% else %}unknown{% endif %}
-            </dd>
+                    <dt class="col-5 col-sm-4">Resolution</dt>
+                    <dd class="col-7 col-sm-8">
+                        {% if facts.width and facts.height %}{{ facts.width }} × {{ facts.height }}{% if facts.height > facts.width %} (portrait){% endif %}{% else %}unknown{% endif %}
+                    </dd>
 
-            <dt class="col-5 col-sm-3">Frame rate</dt>
-            <dd class="col-7 col-sm-9">{% if facts.fps %}{{ facts.fps|fps }} fps{% else %}unknown{% endif %}</dd>
+                    <dt class="col-5 col-sm-4">Frame rate</dt>
+                    <dd class="col-7 col-sm-8">{% if facts.fps %}{{ facts.fps|fps }} fps{% if variable_rate %} (variable){% endif %}{% else %}unknown{% endif %}</dd>
 
-            <dt class="col-5 col-sm-3">Video</dt>
-            <dd class="col-7 col-sm-9">
-                {{ facts.codec|default:"unknown" }}{% if facts.profile %} {{ facts.profile }}{% endif %}, {{ facts.bit_depth }}-bit
-                {% if facts.hdr %}<span class="badge text-bg-warning ms-1">HDR · {{ facts.hdr }}</span>{% endif %}
-            </dd>
+                    <dt class="col-5 col-sm-4">Video</dt>
+                    <dd class="col-7 col-sm-8">
+                        {{ facts.codec|default:"unknown" }}{% if facts.profile %} {{ facts.profile }}{% endif %}, {{ facts.bit_depth }}-bit
+                        {% if facts.hdr %}<span class="badge text-bg-warning ms-1">HDR · {{ facts.hdr }}</span>{% endif %}
+                    </dd>
 
-            <dt class="col-5 col-sm-3">Audio</dt>
-            <dd class="col-7 col-sm-9">
-                {% if facts.audio %}{{ facts.audio.codec }}{% if facts.audio.layout %}, {{ facts.audio.layout }}{% elif facts.audio.channels %}, {{ facts.audio.channels }} channels{% endif %}{% else %}none{% endif %}
-            </dd>
+                    <dt class="col-5 col-sm-4">Audio</dt>
+                    <dd class="col-7 col-sm-8">
+                        {% if facts.audio %}{{ facts.audio.codec }}{% if facts.audio.layout %}, {{ facts.audio.layout }}{% elif facts.audio.channels %}, {{ facts.audio.channels }} channels{% endif %}{% else %}none{% endif %}
+                    </dd>
 
-            <dt class="col-5 col-sm-3">File</dt>
-            <dd class="col-7 col-sm-9 text-break">{{ job.original_filename }}, {{ job.size|filesizeformat }}</dd>
+                    <dt class="col-5 col-sm-4">File</dt>
+                    <dd class="col-7 col-sm-8 text-break">{{ job.original_filename }}, {{ job.size|filesizeformat }}</dd>
 
-            <dt class="col-5 col-sm-3">Uploaded</dt>
-            <dd class="col-7 col-sm-9 mb-0">{{ job.created_at|date:"N j, Y, g:i a" }} by {{ job.created_by.get_username }}</dd>
-        </dl>
+                    <dt class="col-5 col-sm-4">Uploaded</dt>
+                    <dd class="col-7 col-sm-8 mb-0">{{ job.created_at|date:"N j, Y, g:i a" }} by {{ job.created_by.get_username }}</dd>
+                </dl>
+            </div>
+        </section>
     </div>
-</section>
-
-{% include 'video_pipeline/_copies.html' %}
-
-<div class="alert alert-info" role="note">
-    The upload is done and checked, and its copies are made in the background.
-    The details form, the poster picker and Publish are the next parts to be
-    built. Until then, this video waits under <strong>Unfinished</strong> on the
-    Videos page.
+    <div class="col-lg-6">
+        {% include 'video_pipeline/_copies.html' %}
+    </div>
 </div>
 
-<form method="post" action="{% url 'video_pipeline:cancel' job.id %}" class="d-flex flex-wrap gap-2"
+<form method="post" class="card mb-4" id="vp-details" novalidate
+      data-folders-url="{% url 'video_pipeline:folders' %}"
+      data-folder-new-url="{% url 'video_pipeline:folder_new' %}"
+      data-csrf="{{ csrf_token }}"
+      data-archive-filename="{{ archive_filename }}">
+    {% csrf_token %}
+    <div class="card-body">
+        <h2 class="h5 card-title mb-3">Details</h2>
+        {% if form.errors %}
+        <div class="alert alert-danger" role="alert">Nothing was saved yet. Fix the fields marked below.</div>
+        {% endif %}
+
+        <div class="vp-form-section">
+            <div class="mb-3">
+                <label class="form-label" for="id_name">Name</label>
+                <input type="text" name="name" id="id_name" maxlength="200" required
+                       class="form-control{% if form.name.errors %} is-invalid{% endif %}" value="{{ values.name }}">
+                {% for error in form.name.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label" for="id_date_shot">Date taken</label>
+                <input type="date" name="date_shot" id="id_date_shot" required
+                       class="form-control{% if form.date_shot.errors %} is-invalid{% endif %}" style="max-width: 14rem"
+                       value="{{ values.date_shot }}">
+                {% for error in form.date_shot.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
+                {% if notes.date %}<div class="form-text">{{ notes.date }}</div>{% endif %}
+                {% if date_candidates %}
+                <div class="mt-2 d-flex flex-wrap gap-2" aria-label="Dates found in the file">
+                    {% for candidate in date_candidates %}
+                    <button type="button" class="btn btn-outline-secondary btn-sm vp-tap text-start" data-vp-date="{{ candidate.date }}"
+                            title="{{ candidate.detail }}">
+                        {{ candidate.date|isodate|date:"M j, Y" }} · {{ candidate.source }}{% if candidate.export %} (probably when it was exported){% endif %}
+                    </button>
+                    {% endfor %}
+                </div>
+                {% else %}
+                <div class="form-text">No date found in the file or its name, which is common for edited exports.</div>
+                {% endif %}
+            </div>
+
+            <div class="mb-0">
+                <label class="form-label" for="id_description">Description <span class="text-body-secondary">(optional)</span></label>
+                <textarea name="description" id="id_description" rows="3"
+                          class="form-control{% if form.description.errors %} is-invalid{% endif %}">{{ values.description }}</textarea>
+                {% for error in form.description.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
+            </div>
+        </div>
+
+        <div class="vp-form-section">
+            {% if not options.connected %}
+            <div class="alert alert-info py-2 small" role="note">
+                leoandjen's album and tag lists aren't connected yet; that comes with Publish.
+                Type the names. At Publish, a name that already exists in leoandjen, in any
+                capitalization, is used as it is, and the rest are created.
+            </div>
+            {% endif %}
+            <div class="mb-3">
+                <label class="form-label" for="vp-albums">Albums</label>
+                <select name="albums" id="vp-albums" multiple data-vp-picks="album"
+                        class="form-select{% if form.albums.errors %} is-invalid{% endif %}">
+                    {% for option in album_options %}
+                    <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
+                    {% endfor %}
+                </select>
+                {% for error in form.albums.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                <div class="form-text">At least one. Type a name that doesn't exist yet to create it.</div>
+            </div>
+            <div class="mb-0">
+                <label class="form-label" for="vp-tags">Tags <span class="text-body-secondary">(optional)</span></label>
+                <select name="tags" id="vp-tags" multiple data-vp-picks="tag"
+                        class="form-select{% if form.tags.errors %} is-invalid{% endif %}">
+                    {% for option in tag_options %}
+                    <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
+                    {% endfor %}
+                </select>
+                {% for error in form.tags.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+            </div>
+        </div>
+
+        <div class="vp-form-section">
+            <label class="form-label" for="id_coordinates">Coordinates <span class="text-body-secondary">(optional)</span></label>
+            <input type="text" name="coordinates" id="id_coordinates" inputmode="decimal" placeholder="35.780327, -78.628655"
+                   class="form-control{% if form.coordinates.errors %} is-invalid{% endif %}" value="{{ values.coordinates }}">
+            {% for error in form.coordinates.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
+            {% if notes.coordinates %}<div class="form-text">{{ notes.coordinates }}</div>
+            {% elif not gps %}<div class="form-text">No GPS position in the file.</div>{% endif %}
+            {% if gps or options.locations %}
+            <div class="mt-2 d-flex flex-wrap gap-2" aria-label="Quick locations">
+                {% if gps %}
+                <button type="button" class="btn btn-outline-secondary btn-sm vp-tap" data-vp-coords="{{ gps.lat }}, {{ gps.lon }}">From the file</button>
+                {% endif %}
+                {% for location in options.locations %}
+                <button type="button" class="btn btn-outline-secondary btn-sm vp-tap" data-vp-coords="{{ location.lat }}, {{ location.lon }}">{{ location.label }}</button>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </div>
+
+        <div class="vp-form-section">
+            {% if root_problem %}
+            <div class="alert alert-danger" role="alert">{{ root_problem }} The folders can't be picked until it's back.</div>
+            {% endif %}
+            {% if notes.folders %}<p class="form-text mt-0">{{ notes.folders }}</p>{% endif %}
+            {% for picker in pickers %}
+                {% include 'video_pipeline/_folder_picker.html' %}
+            {% endfor %}
+
+            <div class="mb-3">
+                <label class="form-label" for="id_base_name">Base filename</label>
+                <input type="text" name="base_name" id="id_base_name" maxlength="200" required
+                       class="form-control{% if form.base_name.errors %} is-invalid{% endif %}" value="{{ values.base_name }}">
+                {% for error in form.base_name.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
+                <div class="form-text">Names the Plex copy and the web files. Characters Windows can't use become _.</div>
+            </div>
+
+            <h3 class="h6">Where the files go</h3>
+            <dl class="vp-preview row small mb-0">
+                <dt class="col-sm-2">Archive</dt>
+                <dd class="col-sm-10"><code data-vp-preview="archive">{{ pickers.0.display }}\{{ archive_filename }}</code></dd>
+                <dt class="col-sm-2">Plex</dt>
+                <dd class="col-sm-10"><code data-vp-preview="plex">{{ pickers.1.display }}\{{ values.base_name }}_n.mp4</code></dd>
+                <dt class="col-sm-2">Web</dt>
+                <dd class="col-sm-10 mb-0">leoandjen.com/videos ← <code data-vp-preview="web">{{ values.base_name }}_web.mp4 + {{ values.base_name }}_web.jpg</code></dd>
+            </dl>
+        </div>
+    </div>
+    <div class="card-footer d-flex flex-wrap gap-2">
+        <button type="submit" class="btn btn-primary vp-tap">Save details</button>
+        <a class="btn btn-outline-secondary vp-tap d-inline-flex align-items-center" href="{% url 'video_pipeline:index' %}">Back to Videos</a>
+        <button type="submit" form="vp-cancel" class="btn btn-outline-danger vp-tap ms-sm-auto">Cancel upload</button>
+    </div>
+</form>
+
+<form method="post" action="{% url 'video_pipeline:cancel' job.id %}" id="vp-cancel" class="d-none"
       data-vp-confirm="Cancel {{ job.display_name }} and delete its files?">
     {% csrf_token %}
-    <a class="btn btn-outline-secondary vp-tap d-inline-flex align-items-center" href="{% url 'video_pipeline:index' %}">Back to Videos</a>
-    <button type="submit" class="btn btn-outline-danger vp-tap">Cancel upload</button>
 </form>
 {% endblock %}
 
 {% block extra_js %}
     {{ block.super }}
+    <script src="https://cdn.jsdelivr.net/npm/tom-select@2.7.0/dist/js/tom-select.complete.min.js"></script>
     <script src="{% static 'video_pipeline/videos.js' %}"></script>
+    <script src="{% static 'video_pipeline/details.js' %}"></script>
 {% endblock %}

@@ -1,4 +1,4 @@
-"""Shared set-up: a throwaway staging folder for each test, and staff users."""
+"""Shared set-up: a throwaway staging folder and archive root for each test, and staff users."""
 import shutil
 import tempfile
 from pathlib import Path
@@ -15,8 +15,9 @@ def make_user(username="leo", staff=True):
 
 
 class StagingMixin:
-    """Points VIDEO_PIPELINE_STAGING_DIR at an empty temporary folder, with
-    tiny chunks and a small size limit so uploads fit in a test."""
+    """Points VIDEO_PIPELINE_STAGING_DIR and VIDEO_PIPELINE_ROOT at empty
+    temporary folders (with no mount check), with tiny chunks and a small size
+    limit so uploads fit in a test."""
     chunk_bytes = 8
     max_upload_bytes = 1000
 
@@ -26,8 +27,13 @@ class StagingMixin:
         self.addCleanup(shutil.rmtree, tmp, True)
         self.staging = tmp / "staging"
         self.staging.mkdir()
+        self.root = tmp / "Archive"
+        self.root.mkdir()
         override = override_settings(
             VIDEO_PIPELINE_STAGING_DIR=str(self.staging),
+            VIDEO_PIPELINE_ROOT=str(self.root),
+            VIDEO_PIPELINE_ROOT_DISPLAY=r"\\server\share\Archive",
+            VIDEO_PIPELINE_REQUIRE_MOUNT="",
             VIDEO_PIPELINE_CHUNK_BYTES=self.chunk_bytes,
             VIDEO_PIPELINE_MAX_UPLOAD_BYTES=self.max_upload_bytes,
         )

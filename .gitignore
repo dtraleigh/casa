@@ -1,7 +1,7 @@
 .idea/*
 manage.py
 restart_services.sh
-static/
+/static/
 __pycache__/*
 casa/__pycache__/*
 *.pyc

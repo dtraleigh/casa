@@ -166,6 +166,17 @@ DTR_TAGGER_MODEL = env("DTR_TAGGER_MODEL", default=OLLAMA_CHAT_MODEL)
 # filling the OS disk.
 VIDEO_PIPELINE_STAGING_DIR = env("VIDEO_PIPELINE_STAGING_DIR",
                                  default="/mnt/server_backups/casa_video_staging")
+# The archive and Plex folders are picked under this root, and the pickers
+# can't leave it. It's the emo-server path behind
+# \\192.168.1.2\server_backups\Backup\Leo\Archive, and it's cloud synced.
+VIDEO_PIPELINE_ROOT = env("VIDEO_PIPELINE_ROOT", default="/mnt/server_backups/file_share/Backup/Leo/Archive")
+# How the pages show the root, so paths read the way Windows shows them.
+VIDEO_PIPELINE_ROOT_DISPLAY = env("VIDEO_PIPELINE_ROOT_DISPLAY",
+                                  default=r"\\192.168.1.2\server_backups\Backup\Leo\Archive")
+# If set, the pickers (and, from step 6, publishing) refuse to touch the root
+# unless this is a mount point: the data disk's. Otherwise an unmounted disk
+# would look like an empty folder on the OS disk.
+VIDEO_PIPELINE_REQUIRE_MOUNT = env("VIDEO_PIPELINE_REQUIRE_MOUNT", default="/mnt/server_backups")
 VIDEO_PIPELINE_FFMPEG = env("VIDEO_PIPELINE_FFMPEG", default="ffmpeg")
 VIDEO_PIPELINE_FFPROBE = env("VIDEO_PIPELINE_FFPROBE", default="ffprobe")
 # The largest upload accepted, and the size of each upload request. nginx's

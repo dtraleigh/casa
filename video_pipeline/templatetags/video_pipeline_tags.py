@@ -1,3 +1,5 @@
+from datetime import date
+
 from django import template
 from django.utils import timezone
 from django.utils.timesince import timesince
@@ -45,3 +47,12 @@ def fps(rate):
 def extensions(exts):
     """(".mp4", ".mov") -> "mp4 mov"."""
     return " ".join(ext.lstrip(".") for ext in exts)
+
+
+@register.filter
+def isodate(text):
+    """ "2026-12-19" -> a date, for the date filter. None if it isn't one."""
+    try:
+        return date.fromisoformat(str(text))
+    except ValueError:
+        return None

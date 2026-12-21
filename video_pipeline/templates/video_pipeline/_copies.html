@@ -1,5 +1,5 @@
 {# The fingerprint and both copies, with progress. videos.js refreshes it from status.json every 2 s while the worker has work to do. #}
-<section class="card mb-4" id="vp-copies" aria-labelledby="vp-copies-title"
+<section class="card h-100" id="vp-copies" aria-labelledby="vp-copies-title"
          data-status-url="{% url 'video_pipeline:status_json' job.id %}" data-busy="{{ busy|yesno:'1,0' }}">
     <div class="card-body">
         <h2 class="h6 card-title" id="vp-copies-title">Fingerprint and copies</h2>

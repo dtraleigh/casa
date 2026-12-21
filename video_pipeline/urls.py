@@ -1,6 +1,7 @@
 from django.urls import path
 
-from .views import cancel_view, details_view, index_view, retry_encode_view, status_json_view
+from .views import (cancel_view, details_view, folder_new_view, folders_view, index_view, retry_encode_view,
+                    status_json_view)
 from .views_upload import chunk_view, finish_view, start_view
 
 app_name = "video_pipeline"
@@ -8,6 +9,9 @@ app_name = "video_pipeline"
 urlpatterns = [
     path("", index_view, name="index"),
     path("upload/start/", start_view, name="upload_start"),
+    # The folder pickers: GET ?path= lists subfolders; POST {parent, name} makes one.
+    path("folders/", folders_view, name="folders"),
+    path("folders/new/", folder_new_view, name="folder_new"),
     # GET: where the upload stands (for Resume). PUT ?offset=N: one chunk.
     path("<uuid:job_id>/chunk/", chunk_view, name="chunk"),
     path("<uuid:job_id>/finish/", finish_view, name="finish"),

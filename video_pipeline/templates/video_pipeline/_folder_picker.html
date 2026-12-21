@@ -1,0 +1,30 @@
+{# One folder picker. details.js opens it and loads subfolders from the folders endpoint. Folders only, never files. #}
+<div class="mb-3" data-vp-picker>
+    <span class="form-label d-block" id="vp-{{ picker.field }}-label">{{ picker.label }}</span>
+    <input type="hidden" name="{{ picker.field }}" value="{{ picker.rel }}" data-vp-picked-path>
+    <div class="d-flex flex-wrap align-items-center gap-2">
+        <code class="text-break{% if picker.errors %} text-danger{% endif %}" data-vp-picked-display aria-labelledby="vp-{{ picker.field }}-label">{{ picker.display }}</code>
+        <button type="button" class="btn btn-outline-secondary btn-sm vp-tap" data-vp-browse
+                aria-expanded="false"{% if root_problem %} disabled{% endif %}>Change</button>
+    </div>
+    {% for error in picker.errors %}<div class="small text-danger mt-1">{{ error }}</div>{% endfor %}
+    <div class="form-text">{{ picker.help }}</div>
+
+    <div class="border rounded p-2 mt-2" data-vp-browser hidden>
+        <nav aria-label="{{ picker.label }}: current folder">
+            <ol class="breadcrumb mb-2 small" data-vp-crumbs></ol>
+        </nav>
+        <div class="list-group mb-2 vp-folder-list" data-vp-list></div>
+        <div class="d-flex flex-wrap gap-2 mb-2">
+            <button type="button" class="btn btn-primary btn-sm vp-tap" data-vp-select>Select this folder</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm vp-tap" data-vp-root>Root</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm vp-tap" data-vp-close>Close</button>
+        </div>
+        <div class="input-group input-group-sm">
+            <input type="text" class="form-control" maxlength="255" placeholder="New folder name"
+                   aria-label="New folder name" data-vp-new-name>
+            <button type="button" class="btn btn-outline-primary vp-tap" data-vp-new>New folder</button>
+        </div>
+        <div class="small text-danger mt-1" role="alert" data-vp-picker-error hidden></div>
+    </div>
+</div>

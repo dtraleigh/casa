@@ -19,7 +19,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST
 
-from . import jobs, probe, staging, uploads
+from . import extract, jobs, probe, staging, uploads
 from .access import staff_api
 from .models import VideoJob
 
@@ -150,7 +150,8 @@ def chunk_view(request, job_id):
 @staff_api
 @require_POST
 def finish_view(request, job_id):
-    """After the last chunk: check the size, rename the file, run ffprobe.
+    """After the last chunk: check the size, rename the file, run ffprobe, and
+    find the date and GPS (extract.py).
 
     Not a video: the job ends and its files are deleted. ffprobe unable to
     run: the upload is kept, and Finish can be tried again from page 1.
@@ -194,10 +195,11 @@ def finish_view(request, job_id):
                           "Use Finish upload on the Videos page to try again.", 503)
 
         job.probe = data
+        job.detected = extract.detect(data, job.original_filename, job.created_at)
         job.state = VideoJob.State.EDITING
         job.error = ""
         job.last_activity_at = timezone.now()
-        job.save(update_fields=["probe", "state", "error", "last_activity_at"])
+        job.save(update_fields=["probe", "detected", "state", "error", "last_activity_at"])
 
     logger.info("Upload %s (%s) finished and checked by %s", job.id, job.original_filename, request.user.username)
     return JsonResponse({"next": job.continue_url})
