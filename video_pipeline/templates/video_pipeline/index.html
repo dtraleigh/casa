@@ -1,0 +1,110 @@
+{% extends 'video_pipeline/base.html' %}
+{% load static video_pipeline_tags %}
+
+{% block vp_content %}
+<h1 class="h3 mb-1">Videos</h1>
+<p class="text-body-secondary mb-4">Upload an edited video. Casa archives the original, makes its Plex copy and publishes it to leoandjen.com.</p>
+
+{% if not staging_ok %}
+<div class="alert alert-danger" role="alert">
+    Uploads are off: the staging folder <code>{{ staging_dir }}</code> doesn't exist. Is the data disk mounted?
+</div>
+{% endif %}
+
+<section class="card mb-4" id="vp-upload" aria-labelledby="vp-upload-title"
+         data-start-url="{% url 'video_pipeline:upload_start' %}"
+         data-csrf="{{ csrf_token }}"
+         data-max-bytes="{{ max_bytes }}"
+         data-extensions="{{ extensions|join:' ' }}">
+    <div class="card-body">
+        <h2 class="h5 card-title" id="vp-upload-title">Upload a video</h2>
+
+        <div id="vp-pick">
+            <div class="vp-drop" id="vp-drop">
+                <p class="d-none d-md-block mb-2">Drag a video here, or</p>
+                <label class="btn btn-primary btn-lg vp-tap{% if not staging_ok %} disabled{% endif %}" for="vp-file">
+                    <i class="bi bi-film me-2" aria-hidden="true"></i>Choose file
+                </label>
+                <input type="file" id="vp-file" class="visually-hidden" accept="video/*,{{ extensions|join:',' }}"{% if not staging_ok %} disabled{% endif %}>
+                <p class="small text-body-secondary mt-2 mb-0">{{ extensions|extensions }} · up to {{ max_bytes|filesizeformat }}</p>
+            </div>
+        </div>
+
+        <div id="vp-selected" hidden>
+            <p class="mb-0 fw-semibold text-break" id="vp-selected-name"></p>
+            <p class="text-body-secondary mb-3" id="vp-selected-size"></p>
+            <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-primary vp-tap" id="vp-start">
+                    <i class="bi bi-upload me-2" aria-hidden="true"></i>Upload
+                </button>
+                <button type="button" class="btn btn-outline-secondary vp-tap" id="vp-repick">Choose another</button>
+            </div>
+        </div>
+
+        <div id="vp-progress" hidden>
+            <p class="mb-2 fw-semibold text-break" id="vp-progress-name"></p>
+            <div class="progress mb-2" id="vp-bar-wrap" style="height: 1.25rem" role="progressbar"
+                 aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div class="progress-bar progress-bar-striped progress-bar-animated" id="vp-bar" style="width: 0%"></div>
+            </div>
+            <p class="small text-body-secondary mb-3" id="vp-progress-text" aria-live="polite"></p>
+            <button type="button" class="btn btn-outline-danger vp-tap" id="vp-cancel">Cancel upload</button>
+        </div>
+
+        <div class="alert mt-3 mb-0" id="vp-message" role="alert" hidden></div>
+        {# Resume upload buttons below open this picker. #}
+        <input type="file" id="vp-resume-file" class="visually-hidden" tabindex="-1" aria-hidden="true" accept="video/*,{{ extensions|join:',' }}">
+    </div>
+</section>
+
+{% if unfinished %}
+<section class="mb-4" aria-labelledby="vp-unfinished-title">
+    <h2 class="h5" id="vp-unfinished-title">Unfinished</h2>
+    <ul class="list-group">
+        {% for job in unfinished %}
+        <li class="list-group-item py-3">
+            <div class="d-flex flex-column flex-md-row gap-2 align-items-md-center">
+                <div class="flex-grow-1" style="min-width: 0">
+                    <div class="fw-semibold text-break">{{ job.display_name }}</div>
+                    <div class="small text-body-secondary">
+                        <span class="badge {% if job.state == 'failed' %}text-bg-danger{% elif job.state == 'uploading' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">{{ job.stage }}</span>
+                        {% if job.name %}{{ job.original_filename }} ·{% endif %}
+                        {{ job.size|filesizeformat }}
+                        · last activity {{ job.last_activity_at|ago }}
+                        · holds {{ job.disk_bytes|filesizeformat }} in staging
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2 flex-shrink-0">
+                    {% if job.continue_url %}
+                        <a class="btn btn-primary btn-sm vp-tap d-inline-flex align-items-center" href="{{ job.continue_url }}">Continue</a>
+                    {% endif %}
+                    {% if job.state == 'uploading' %}
+                        {% if job.upload_complete %}
+                            <button type="button" class="btn btn-primary btn-sm vp-tap"
+                                    data-vp-finish="{% url 'video_pipeline:finish' job.id %}">Finish upload</button>
+                        {% else %}
+                            <button type="button" class="btn btn-primary btn-sm vp-tap"
+                                    data-vp-resume="{% url 'video_pipeline:chunk' job.id %}"
+                                    data-filename="{{ job.original_filename }}" data-size="{{ job.size }}">Resume upload</button>
+                        {% endif %}
+                    {% endif %}
+                    {% if job.can_cancel %}
+                        <form method="post" action="{% url 'video_pipeline:cancel' job.id %}" class="m-0"
+                              data-vp-confirm="Cancel {{ job.display_name }} and delete its files?">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-outline-danger btn-sm vp-tap">Cancel</button>
+                        </form>
+                    {% endif %}
+                </div>
+            </div>
+        </li>
+        {% endfor %}
+    </ul>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'video_pipeline/videos.js' %}"></script>
+{% endblock %}

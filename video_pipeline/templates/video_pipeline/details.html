@@ -1,0 +1,67 @@
+{% extends 'video_pipeline/base.html' %}
+{% load static video_pipeline_tags %}
+
+{% block vp_title %}{{ job.display_name }}{% endblock %}
+
+{% block vp_content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{% url 'video_pipeline:index' %}">Videos</a></li>
+        <li class="breadcrumb-item active text-break" aria-current="page">{{ job.display_name }}</li>
+    </ol>
+</nav>
+<h1 class="h3 mb-4 text-break">{{ job.display_name }}</h1>
+
+<section class="card mb-4" aria-labelledby="vp-facts-title">
+    <div class="card-body">
+        <h2 class="h6 card-title" id="vp-facts-title">The video</h2>
+        <dl class="row vp-facts mb-0">
+            <dt class="col-5 col-sm-3">Duration</dt>
+            <dd class="col-7 col-sm-9">{{ facts.duration|duration|default:"unknown" }}</dd>
+
+            <dt class="col-5 col-sm-3">Resolution</dt>
+            <dd class="col-7 col-sm-9">
+                {% if facts.width and facts.height %}{{ facts.width }} × {{ facts.height }}{% if facts.height > facts.width %} (portrait){% endif %}{% else %}unknown{% endif %}
+            </dd>
+
+            <dt class="col-5 col-sm-3">Frame rate</dt>
+            <dd class="col-7 col-sm-9">{% if facts.fps %}{{ facts.fps|fps }} fps{% else %}unknown{% endif %}</dd>
+
+            <dt class="col-5 col-sm-3">Video</dt>
+            <dd class="col-7 col-sm-9">
+                {{ facts.codec|default:"unknown" }}{% if facts.profile %} {{ facts.profile }}{% endif %}, {{ facts.bit_depth }}-bit
+                {% if facts.hdr %}<span class="badge text-bg-warning ms-1">HDR · {{ facts.hdr }}</span>{% endif %}
+            </dd>
+
+            <dt class="col-5 col-sm-3">Audio</dt>
+            <dd class="col-7 col-sm-9">
+                {% if facts.audio %}{{ facts.audio.codec }}{% if facts.audio.layout %}, {{ facts.audio.layout }}{% elif facts.audio.channels %}, {{ facts.audio.channels }} channels{% endif %}{% else %}none{% endif %}
+            </dd>
+
+            <dt class="col-5 col-sm-3">File</dt>
+            <dd class="col-7 col-sm-9 text-break">{{ job.original_filename }}, {{ job.size|filesizeformat }}</dd>
+
+            <dt class="col-5 col-sm-3">Uploaded</dt>
+            <dd class="col-7 col-sm-9 mb-0">{{ job.created_at|date:"N j, Y, g:i a" }} by {{ job.created_by.get_username }}</dd>
+        </dl>
+    </div>
+</section>
+
+<div class="alert alert-info" role="note">
+    The upload is done and checked. The details form, the poster picker and Publish
+    are the next parts to be built. Until then, this video waits under
+    <strong>Unfinished</strong> on the Videos page.
+</div>
+
+<form method="post" action="{% url 'video_pipeline:cancel' job.id %}" class="d-flex flex-wrap gap-2"
+      data-vp-confirm="Cancel {{ job.display_name }} and delete its files?">
+    {% csrf_token %}
+    <a class="btn btn-outline-secondary vp-tap d-inline-flex align-items-center" href="{% url 'video_pipeline:index' %}">Back to Videos</a>
+    <button type="submit" class="btn btn-outline-danger vp-tap">Cancel upload</button>
+</form>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'video_pipeline/videos.js' %}"></script>
+{% endblock %}

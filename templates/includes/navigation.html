@@ -56,6 +56,10 @@
                     </ul>
                 </li>
                 {% if user.is_staff %}
+                <li class="nav-item">
+                    <a class="nav-link {% if request.resolver_match.app_name == 'video_pipeline' %}active{% endif %}"
+                       href="{% url 'video_pipeline:index' %}">Videos</a>
+                </li>
                 <li class="nav-item dropdown">
                     <a class="nav-link dropdown-toggle {% if request.resolver_match.app_name == 'ai_lab_dtraleigh' %}active{% endif %}"
                        href="#" role="button" data-bs-toggle="dropdown"

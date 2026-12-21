@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+
+{% block title %}{% block vp_title %}Videos{% endblock %} - Casa{% endblock %}
+
+{% block extra_css %}
+<style>
+    .vp-drop {
+        border: 2px dashed var(--bs-border-color);
+        border-radius: var(--bs-border-radius-lg);
+        padding: 2rem 1rem;
+        text-align: center;
+        transition: background-color .15s, border-color .15s;
+    }
+    .vp-drop.is-over {
+        border-color: var(--bs-primary);
+        background: var(--bs-primary-bg-subtle);
+    }
+    /* Large tap targets on phones. */
+    .vp-tap { min-height: 44px; }
+    .vp-facts dt { font-weight: 500; color: var(--bs-secondary-color); }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-lg py-4">
+    {% for message in messages %}
+        <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show" role="alert">
+            {{ message }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    {% endfor %}
+
+    {% block vp_content %}{% endblock %}
+</div>
+{% endblock %}

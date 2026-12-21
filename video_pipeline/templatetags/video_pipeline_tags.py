@@ -1,0 +1,44 @@
+from django import template
+from django.utils import timezone
+from django.utils.timesince import timesince
+
+register = template.Library()
+
+
+@register.filter
+def ago(moment):
+    """Under a minute: "just now". Otherwise "3 days ago"."""
+    if not moment:
+        return ""
+    if (timezone.now() - moment).total_seconds() < 60:
+        return "just now"
+    return f"{timesince(moment)} ago"
+
+
+@register.filter
+def duration(seconds):
+    """83.4 -> "1:23", 3723 -> "1:02:03"."""
+    try:
+        total = int(round(float(seconds)))
+    except (TypeError, ValueError):
+        return ""
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+@register.filter
+def fps(rate):
+    """29.97002997 -> "29.97", 30.0 -> "30", 23.976023976 -> "23.976"."""
+    try:
+        return f"{float(rate):.3f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return ""
+
+
+@register.filter
+def extensions(exts):
+    """(".mp4", ".mov") -> "mp4 mov"."""
+    return " ".join(ext.lstrip(".") for ext in exts)

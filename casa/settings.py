@@ -23,6 +23,7 @@ INSTALLED_APPS = [
     'ai_lab_core',
     'ai_lab_chatbot',
     'ai_lab_dtraleigh',
+    'video_pipeline',
 ]
 
 MIDDLEWARE = [
@@ -158,6 +159,23 @@ DTR_WP_TIMEOUT = env.float("DTR_WP_TIMEOUT", default=20)
 # Ollama model for the tag tool (duplicate hints now, suggestions in Phase 3).
 DTR_TAGGER_MODEL = env("DTR_TAGGER_MODEL", default=OLLAMA_CHAT_MODEL)
 
+# Video pipeline (video_pipeline): docs/video-upload-pipeline-spec.md.
+# Uploads are staged here: on the data disk next to the share, outside it, and
+# on the cloud sync's exclude list. Created once at setup. The app never creates
+# it, so if the data disk isn't mounted, uploads are refused at once instead of
+# filling the OS disk.
+VIDEO_PIPELINE_STAGING_DIR = env("VIDEO_PIPELINE_STAGING_DIR",
+                                 default="/mnt/server_backups/casa_video_staging")
+VIDEO_PIPELINE_FFMPEG = env("VIDEO_PIPELINE_FFMPEG", default="ffmpeg")
+VIDEO_PIPELINE_FFPROBE = env("VIDEO_PIPELINE_FFPROBE", default="ffprobe")
+# The largest upload accepted, and the size of each upload request. nginx's
+# client_max_body_size for /videos/ has to be above the chunk size (40m).
+VIDEO_PIPELINE_MAX_UPLOAD_BYTES = env.int("VIDEO_PIPELINE_MAX_UPLOAD_BYTES", default=20 * 1024**3)
+VIDEO_PIPELINE_CHUNK_BYTES = env.int("VIDEO_PIPELINE_CHUNK_BYTES", default=32 * 1024**2)
+# Interrupted uploads are canceled after this many days without a new chunk.
+# Finished uploads and failed publishes never expire.
+VIDEO_PIPELINE_STALE_UPLOAD_DAYS = env.int("VIDEO_PIPELINE_STALE_UPLOAD_DAYS", default=7)
+
 LOGIN_REDIRECT_URL = '/'
 LOGOUT_REDIRECT_URL = '/login/'
 LOGIN_URL = 'login'
@@ -207,6 +225,17 @@ LOGGING = {
             'maxBytes': 10 * 1024 * 1024,  # 10MB
             'backupCount': 3,
         },
+        'video_pipeline_file': {
+            'level': 'INFO',
+            'class': 'logging.handlers.RotatingFileHandler',
+            'filename': '/var/log/django/video_pipeline.log',
+            'formatter': 'verbose',
+            'maxBytes': 10 * 1024 * 1024,  # 10MB
+            'backupCount': 3,
+            # Opened on the first message, not at startup, so a missing or
+            # unwritable file can't stop gunicorn or manage.py from starting.
+            'delay': True,
+        },
     },
 
     'loggers': {
@@ -250,6 +279,12 @@ LOGGING = {
         # Per-query Ollama runtime-fit snapshots (GPU/CPU split, size, context).
         'mycroft.ollama': {
             'handlers': ['ollama_file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        # Video pipeline: uploads, cancels, cleanup, and later encodes and publishes.
+        'video_pipeline': {
+            'handlers': ['video_pipeline_file'],
             'level': 'INFO',
             'propagate': False,
         },
