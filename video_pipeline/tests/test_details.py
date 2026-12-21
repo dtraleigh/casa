@@ -130,7 +130,8 @@ class SaveTests(DetailsTestCase):
         job = self.editing(last_activity_at=timezone.now() - timedelta(days=2))
         response = self.post(job, albums=["new:Christmas", "new: christmas ", "new:  Beach   Trip "],
                              tags=["new:Waves"], base_name="Beach: Day?")
-        self.assertRedirects(response, self.url(job), fetch_redirect_response=False)
+        # Next: poster.
+        self.assertRedirects(response, reverse("video_pipeline:poster", args=[job.id]), fetch_redirect_response=False)
         job.refresh_from_db()
         self.assertEqual((job.name, job.date_shot, job.description), ("Beach day", date(2026, 12, 19), "Windy."))
         self.assertEqual((job.album_ids, job.new_album_names), ([], ["Christmas", "Beach Trip"]))

@@ -192,6 +192,8 @@ VIDEO_PIPELINE_MAX_FPS = env.int("VIDEO_PIPELINE_MAX_FPS", default=60)
 # The Plex copy is a remux (the video stream copied as is: fast and lossless)
 # when the source is H.264, 8-bit, SDR and at a constant standard frame rate.
 VIDEO_PIPELINE_PLEX_REMUX = env.bool("VIDEO_PIPELINE_PLEX_REMUX", default=True)
+# The poster page starts here, or at the middle of a clip shorter than twice this.
+VIDEO_PIPELINE_DEFAULT_POSTER_SECONDS = env.float("VIDEO_PIPELINE_DEFAULT_POSTER_SECONDS", default=3)
 # HDR sources. "tonemap": the Plex copy is SDR H.264, which the Shield plays
 # directly. "keep": HEVC 10-bit in the source's HDR format; try a clip on the
 # Shield first. The web copy is always tone-mapped.

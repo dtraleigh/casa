@@ -150,9 +150,11 @@ class VideoJob(models.Model):
 
     @property
     def continue_url(self):
-        """The page where the person left off, or None if there isn't one yet."""
+        """The page where the person left off, or None if there isn't one yet:
+        the details page until they're saved, then the poster page."""
         if self.state == self.State.EDITING:
-            return reverse("video_pipeline:details", args=[self.id])
+            page = "video_pipeline:poster" if self.name else "video_pipeline:details"
+            return reverse(page, args=[self.id])
         return None
 
 

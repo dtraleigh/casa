@@ -1,18 +1,20 @@
 """Pages: page 1 (upload box and Unfinished list), the details page and its
-folder pickers, Cancel, Retry for a failed fingerprint or copy, and the
-status JSON the details page polls."""
+folder pickers, the poster page and its frames, Cancel, Retry for a failed
+fingerprint or copy, and the status JSON the details page polls."""
 import json
 import logging
+import math
 
 from django.conf import settings
 from django.contrib import messages
 from django.db import transaction
-from django.http import Http404, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from . import details, folders, jobs, leoandjen, progress, staging, uploads
+from . import details, folders, frames, jobs, leoandjen, progress, staging, uploads
 from .access import staff_api, staff_page
 from .forms import DetailsForm
 from .models import VideoJob, WorkerStatus
@@ -61,18 +63,25 @@ def _pick_options(existing, selected):
     return options
 
 
+def _not_editing(request, job):
+    """A redirect to page 1 if the job isn't waiting for details or a poster."""
+    if job.state == VideoJob.State.EDITING:
+        return None
+    if job.state == VideoJob.State.UPLOADING:
+        messages.info(request, f"{job.display_name} hasn't finished uploading.")
+    elif job.state == VideoJob.State.CANCELED:
+        messages.info(request, f"{job.display_name} was canceled.")
+    return redirect("video_pipeline:index")
+
+
 @staff_page
 @require_http_methods(["GET", "POST"])
 def details_view(request, job_id):
-    """Page 2: the facts and copies, then the details form. Saving keeps the
-    job waiting under Unfinished, now as "needs a poster"."""
+    """Page 2: the facts and copies, then the details form. Next saves and
+    goes on to the poster page."""
     job = get_object_or_404(VideoJob, pk=job_id)
-    if job.state != VideoJob.State.EDITING:
-        if job.state == VideoJob.State.UPLOADING:
-            messages.info(request, f"{job.display_name} hasn't finished uploading.")
-        elif job.state == VideoJob.State.CANCELED:
-            messages.info(request, f"{job.display_name} was canceled.")
-        return redirect("video_pipeline:index")
+    if (elsewhere := _not_editing(request, job)) is not None:
+        return elsewhere
     details.ensure_detected(job)
     options = leoandjen.options()
 
@@ -84,8 +93,8 @@ def details_view(request, job_id):
                 messages.error(request, f"{job.display_name} changed in another tab or window, so nothing was saved.")
                 return redirect("video_pipeline:index")
             logger.info("Details saved for job %s (%s) by %s", job.id, job.original_filename, request.user.username)
-            messages.success(request, "Details saved. The poster picker is the next part to be built.")
-            return redirect("video_pipeline:details", job_id=job.id)
+            messages.success(request, "Details saved.")
+            return redirect("video_pipeline:poster", job_id=job.id)
         values, notes = {key: form.data.get(key, "") for key in form.fields}, {}
         values["albums"], values["tags"] = request.POST.getlist("albums"), request.POST.getlist("tags")
     else:
@@ -129,6 +138,95 @@ def details_view(request, job_id):
         "root_problem": root_problem,
         "archive_filename": folders.safe_filename(job.original_filename),
     })
+
+
+def _seconds(text):
+    """A time from the browser, in seconds, or None if it isn't one."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _clock(seconds):
+    """83.4 -> "1:23.400"."""
+    minutes, rest = divmod(seconds, 60)
+    return f"{int(minutes)}:{rest:06.3f}"
+
+
+@staff_page
+@require_http_methods(["GET", "POST"])
+def poster_view(request, job_id):
+    """Page 3: pick the poster frame. Use this frame saves its time; the poster
+    itself is rendered at Publish, at the web copy's size."""
+    job = get_object_or_404(VideoJob, pk=job_id)
+    if (elsewhere := _not_editing(request, job)) is not None:
+        return elsewhere
+    if not job.probe:
+        raise Http404("This upload hasn't been checked yet.")
+    data = job.probe
+    error = ""
+    if request.method == "POST":
+        seconds = _seconds(request.POST.get("poster_time"))
+        length = frames.duration(data)
+        if seconds is None or seconds < 0 or (length and seconds > length):
+            error = "Pick a frame inside the video."
+        else:
+            seconds = frames.clamp(seconds, data)
+            with transaction.atomic():
+                saved = VideoJob.objects.select_for_update().filter(pk=job.pk, state=VideoJob.State.EDITING).first()
+                if saved is None:
+                    messages.error(request, f"{job.display_name} changed in another tab or window, so nothing was saved.")
+                    return redirect("video_pipeline:index")
+                saved.poster_time = seconds
+                saved.last_activity_at = timezone.now()
+                saved.save(update_fields=["poster_time", "last_activity_at"])
+            logger.info("Poster frame for job %s set to %.3f s by %s", job.id, seconds, request.user.username)
+            messages.success(request, f"Poster frame saved: {_clock(seconds)}. Review and Publish are the next part to be built.")
+            return redirect("video_pipeline:poster", job_id=job.id)
+
+    current = job.poster_time if job.poster_time is not None else frames.default_time(data)
+    frame_url = reverse("video_pipeline:frame", args=[job.id])
+    preview_w, preview_h = frames.frame_size(data, frames.SIZES["preview"])
+    thumb_w, thumb_h = frames.frame_size(data, frames.SIZES["thumb"])
+    return render(request, "video_pipeline/poster.html", {
+        "job": job,
+        "error": error,
+        "frame_url": frame_url,
+        "current": current,
+        "current_clock": _clock(current),
+        "duration": frames.duration(data),
+        "last_time": frames.last_frame_time(data),
+        "fps": frames.fps(data),
+        "frame_step": 1 / frames.fps(data),
+        "saved": job.poster_time is not None,
+        "preview_size": (preview_w, preview_h),
+        "thumb_size": (thumb_w, thumb_h),
+        "filmstrip": [{"t": t, "clock": _clock(t)} for t in frames.filmstrip_times(data)],
+    })
+
+
+@staff_api
+@require_GET
+def frame_view(request, job_id):
+    """A JPEG of the frame nearest ?t= (seconds), ?size=thumb or preview. Cached in staging."""
+    job = VideoJob.objects.filter(pk=job_id, state__in=VideoJob.STAGED_STATES).first()
+    if job is None:
+        return HttpResponse("No such upload.", status=404, content_type="text/plain")
+    seconds = _seconds(request.GET.get("t", "0"))
+    if seconds is None:
+        return HttpResponse("t must be a number of seconds.", status=400, content_type="text/plain")
+    try:
+        path = frames.render(job, seconds, request.GET.get("size", "thumb"))
+    except frames.FrameError as exc:
+        if exc.status >= 500:
+            logger.warning("Frame at %s s of job %s failed: %s", seconds, job.id, exc)
+        return HttpResponse(str(exc), status=exc.status, content_type="text/plain")
+    response = FileResponse(open(path, "rb"), content_type="image/jpeg")
+    # The frame at a given time never changes while the job exists.
+    response["Cache-Control"] = "private, max-age=86400"
+    return response
 
 
 @staff_api

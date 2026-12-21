@@ -143,7 +143,7 @@ def display_size(data):
     return width, height
 
 
-def _even(value):
+def even(value):
     return max(2, int(value) // 2 * 2)
 
 
@@ -152,7 +152,7 @@ def web_size(width, height):
     upscaled, and even, which H.264 in 4:2:0 needs."""
     box_w, box_h = WEB_BOX_LANDSCAPE if width >= height else WEB_BOX_PORTRAIT
     scale = min(Fraction(1), Fraction(box_w, width), Fraction(box_h, height))
-    return _even(width * scale), _even(height * scale)
+    return even(width * scale), even(height * scale)
 
 
 # ---- The remux check

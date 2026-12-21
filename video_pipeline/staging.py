@@ -4,6 +4,7 @@
       original.part -> original.<ext>
       plex.mp4.part -> plex.mp4
       web.mp4.part  -> web.mp4
+      frames/<ms>_<thumb|preview>.jpg   (the poster page's frames, see frames.py)
 
 The original filename lives only in the database. It's never used as a path.
 The staging root itself is made once during server setup and never created
@@ -61,6 +62,10 @@ def copy_path(job_id, key):
 
 def copy_part_path(job_id, key):
     return job_dir(job_id) / f"{COPY_NAMES[key]}.part"
+
+
+def frames_dir(job_id):
+    return job_dir(job_id) / "frames"
 
 
 def free_bytes():
