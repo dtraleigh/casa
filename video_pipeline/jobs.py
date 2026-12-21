@@ -29,9 +29,13 @@ def delete_staging_after_commit(job_id):
     def delete():
         try:
             staging.delete_job_dir(job_id)
-        except OSError:
-            # The cleanup check tries again for any folder whose job is over.
-            logger.exception("Couldn't delete the staging folder of job %s", job_id)
+        except OSError as exc:
+            # Expected while the worker still has a file open: on the data
+            # disk's FUSE mount, a deleted file that's still open lingers as a
+            # hidden .fuse_hidden file until it's closed, so its folder isn't
+            # empty yet. The worker deletes the folder once it has stopped
+            # ffmpeg, and the cleanup check catches anything left over.
+            logger.warning("Couldn't delete the staging folder of job %s yet: %s", job_id, exc)
     transaction.on_commit(delete, robust=True)
 
 

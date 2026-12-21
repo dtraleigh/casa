@@ -6,12 +6,15 @@ register = template.Library()
 
 
 @register.filter
-def ago(moment):
-    """Under a minute: "just now". Otherwise "3 days ago"."""
+def ago(moment, seconds=False):
+    """Under a minute: "just now", or with `seconds`, "31 seconds ago" (for
+    the worker's last heartbeat, where "just now" would sound fine). Otherwise
+    "3 days ago"."""
     if not moment:
         return ""
-    if (timezone.now() - moment).total_seconds() < 60:
-        return "just now"
+    elapsed = (timezone.now() - moment).total_seconds()
+    if elapsed < 60:
+        return f"{max(1, int(elapsed))} seconds ago" if seconds else "just now"
     return f"{timesince(moment)} ago"
 
 

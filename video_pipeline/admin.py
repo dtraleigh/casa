@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import VideoJob
+from .models import VideoJob, WorkerStatus
 
 
 @admin.register(VideoJob)
@@ -13,3 +13,15 @@ class VideoJobAdmin(admin.ModelAdmin):
     search_fields = ("name", "original_filename", "sha256", "id")
     readonly_fields = ("id", "created_at")
     date_hierarchy = "created_at"
+
+
+@admin.register(WorkerStatus)
+class WorkerStatusAdmin(admin.ModelAdmin):
+    """The worker's heartbeat. Written by the worker; read-only here."""
+    list_display = ("__str__", "beat_at", "activity", "pid", "started_at", "last_cleanup_at")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

@@ -175,6 +175,23 @@ VIDEO_PIPELINE_CHUNK_BYTES = env.int("VIDEO_PIPELINE_CHUNK_BYTES", default=32 * 
 # Interrupted uploads are canceled after this many days without a new chunk.
 # Finished uploads and failed publishes never expire.
 VIDEO_PIPELINE_STALE_UPLOAD_DAYS = env.int("VIDEO_PIPELINE_STALE_UPLOAD_DAYS", default=7)
+# Both copies get the same constant frame rate: the source's, rounded to the
+# nearest standard rate and capped here.
+VIDEO_PIPELINE_MAX_FPS = env.int("VIDEO_PIPELINE_MAX_FPS", default=60)
+# The Plex copy is a remux (the video stream copied as is: fast and lossless)
+# when the source is H.264, 8-bit, SDR and at a constant standard frame rate.
+VIDEO_PIPELINE_PLEX_REMUX = env.bool("VIDEO_PIPELINE_PLEX_REMUX", default=True)
+# HDR sources. "tonemap": the Plex copy is SDR H.264, which the Shield plays
+# directly. "keep": HEVC 10-bit in the source's HDR format; try a clip on the
+# Shield first. The web copy is always tone-mapped.
+VIDEO_PIPELINE_PLEX_HDR = env("VIDEO_PIPELINE_PLEX_HDR", default="tonemap")
+# Each copy's video encoder and quality, as ffmpeg arguments. If 4K Plex
+# encodes are too slow, try "-preset medium", or NVENC, e.g.
+# "-c:v h264_nvenc -preset p6 -rc vbr -cq 19 -b:v 0 -profile:v high".
+VIDEO_PIPELINE_PROFILES = {
+    "plex": env("VIDEO_PIPELINE_PLEX_ENCODER", default="-c:v libx264 -preset slow -crf 18 -profile:v high"),
+    "web": env("VIDEO_PIPELINE_WEB_ENCODER", default="-c:v libx264 -preset medium -crf 22 -profile:v high"),
+}
 
 LOGIN_REDIRECT_URL = '/'
 LOGOUT_REDIRECT_URL = '/login/'

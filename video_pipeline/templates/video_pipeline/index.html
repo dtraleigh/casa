@@ -5,6 +5,8 @@
 <h1 class="h3 mb-1">Videos</h1>
 <p class="text-body-secondary mb-4">Upload an edited video. Casa archives the original, makes its Plex copy and publishes it to leoandjen.com.</p>
 
+{% include 'video_pipeline/_worker_warning.html' %}
+
 {% if not staging_ok %}
 <div class="alert alert-danger" role="alert">
     Uploads are off: the staging folder <code>{{ staging_dir }}</code> doesn't exist. Is the data disk mounted?
@@ -73,10 +75,19 @@
                         · last activity {{ job.last_activity_at|ago }}
                         · holds {{ job.disk_bytes|filesizeformat }} in staging
                     </div>
+                    {% if job.copies %}
+                    <div class="small {% if job.copies_failed %}text-danger{% else %}text-body-secondary{% endif %} mt-1">{{ job.copies|capfirst }}</div>
+                    {% endif %}
                 </div>
                 <div class="d-flex flex-wrap gap-2 flex-shrink-0">
                     {% if job.continue_url %}
                         <a class="btn btn-primary btn-sm vp-tap d-inline-flex align-items-center" href="{{ job.continue_url }}">Continue</a>
+                    {% endif %}
+                    {% if job.copies_failed %}
+                        <form method="post" action="{% url 'video_pipeline:retry_encode' job.id %}" class="m-0">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-outline-primary btn-sm vp-tap">Retry</button>
+                        </form>
                     {% endif %}
                     {% if job.state == 'uploading' %}
                         {% if job.upload_complete %}

@@ -2,6 +2,8 @@
 
     VIDEO_PIPELINE_STAGING_DIR/<job uuid>/
       original.part -> original.<ext>
+      plex.mp4.part -> plex.mp4
+      web.mp4.part  -> web.mp4
 
 The original filename lives only in the database. It's never used as a path.
 The staging root itself is made once during server setup and never created
@@ -16,6 +18,9 @@ from pathlib import Path
 from django.conf import settings
 
 PART_NAME = "original.part"
+# The worker's two copies, by their key in VideoJob.encodes. Each is written as
+# <name>.part and renamed when it's finished and checked.
+COPY_NAMES = {"plex": "plex.mp4", "web": "web.mp4"}
 
 
 class StagingUnavailable(Exception):
@@ -48,6 +53,14 @@ def part_path(job):
 
 def original_path(job):
     return job_dir(job.id) / f"original{job.extension}"
+
+
+def copy_path(job_id, key):
+    return job_dir(job_id) / COPY_NAMES[key]
+
+
+def copy_part_path(job_id, key):
+    return job_dir(job_id) / f"{COPY_NAMES[key]}.part"
 
 
 def free_bytes():

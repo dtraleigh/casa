@@ -117,6 +117,8 @@ class FilterTests(SimpleTestCase):
     def test_ago(self):
         now = timezone.now()
         self.assertEqual(ago(now - timedelta(seconds=30)), "just now")
+        self.assertEqual(ago(now - timedelta(seconds=31.5), True), "31 seconds ago")
+        self.assertEqual(ago(now - timedelta(minutes=5), True), "5\xa0minutes ago")
         self.assertEqual(ago(now - timedelta(days=3, minutes=5)), "3\xa0days ago")
         self.assertEqual(ago(None), "")
 

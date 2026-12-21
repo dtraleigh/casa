@@ -1,0 +1,26 @@
+{# The fingerprint and both copies, with progress. videos.js refreshes it from status.json every 2 s while the worker has work to do. #}
+<section class="card mb-4" id="vp-copies" aria-labelledby="vp-copies-title"
+         data-status-url="{% url 'video_pipeline:status_json' job.id %}" data-busy="{{ busy|yesno:'1,0' }}">
+    <div class="card-body">
+        <h2 class="h6 card-title" id="vp-copies-title">Fingerprint and copies</h2>
+        {% for row in rows %}
+        <div class="mb-3" data-vp-row="{{ row.key }}">
+            <div class="d-flex justify-content-between flex-wrap column-gap-3 small">
+                <span class="fw-semibold">{{ row.title }}</span>
+                <span class="text-body-secondary" data-vp-text>{{ row.text }}</span>
+            </div>
+            <div class="progress mt-1" style="height: .5rem" role="progressbar" aria-label="{{ row.title }}"
+                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ row.progress }}" data-vp-bar>
+                <div class="progress-bar{% if row.state == 'done' %} bg-success{% elif row.state == 'failed' %} bg-danger{% elif row.state == 'running' %} progress-bar-striped progress-bar-animated{% endif %}"
+                     style="width: {{ row.progress }}%"></div>
+            </div>
+            <div class="small text-body-secondary mt-1" data-vp-detail{% if not row.detail %} hidden{% endif %}>{{ row.detail }}</div>
+            <div class="small text-danger mt-1 text-break" data-vp-error{% if not row.error %} hidden{% endif %}>{{ row.error }}</div>
+        </div>
+        {% endfor %}
+        <form method="post" action="{% url 'video_pipeline:retry_encode' job.id %}" class="m-0" id="vp-retry"{% if not failed %} hidden{% endif %}>
+            {% csrf_token %}
+            <button type="submit" class="btn btn-outline-primary btn-sm vp-tap">Retry</button>
+        </form>
+    </div>
+</section>

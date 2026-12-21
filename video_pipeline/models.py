@@ -32,6 +32,8 @@ class VideoJob(models.Model):
     STAGED_STATES = frozenset({State.UPLOADING, State.EDITING, State.QUEUED, State.PUBLISHING, State.FAILED})
     # Cancel is offered until delivery starts. After that, only Retry or Discard.
     CANCELABLE_STATES = frozenset({State.UPLOADING, State.EDITING, State.QUEUED})
+    # States in which the worker fingerprints the upload and makes its copies.
+    WORK_STATES = frozenset({State.EDITING, State.QUEUED})
     # An upload with no new chunk for this long is shown as paused.
     UPLOAD_ACTIVE_WINDOW = timedelta(minutes=5)
 
@@ -45,8 +47,9 @@ class VideoJob(models.Model):
     published_at = models.DateTimeField(null=True, blank=True)
 
     state = models.CharField(max_length=20, choices=State.choices, default=State.UPLOADING)
-    # {"plex": {"state", "progress", "mode": "remux"|"encode", "error"},
-    #  "web":  {"state", "progress", "error"}}
+    # The worker's tasks: {"hash": {...}, "plex": {...}, "web": {...}}, each
+    # with a state (pending, running, done, failed), progress and error. See
+    # progress.py.
     encodes = models.JSONField(default=dict, blank=True)
     error = models.TextField(blank=True, help_text="The last failure shown to the user.")
     field_errors = models.JSONField(default=dict, blank=True, help_text="leoandjen's 400 response, if any.")
@@ -151,3 +154,33 @@ class VideoJob(models.Model):
         if self.state == self.State.EDITING:
             return reverse("video_pipeline:details", args=[self.id])
         return None
+
+
+class WorkerStatus(models.Model):
+    """The background worker's heartbeat: a single row (pk 1), written by
+    `manage.py video_worker`. The pages warn when it's older than STALE_AFTER.
+    It's the worker's, not a job's, so it has its own table."""
+    STALE_AFTER = timedelta(seconds=30)
+
+    beat_at = models.DateTimeField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    pid = models.IntegerField(null=True, blank=True)
+    hostname = models.CharField(max_length=255, blank=True)
+    activity = models.CharField(max_length=300, blank=True)
+    # The ffmpeg version, and anything missing from it, checked at startup.
+    ffmpeg = models.JSONField(default=dict, blank=True)
+    last_cleanup_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name_plural = "worker status"
+
+    def __str__(self):
+        return f"Video worker: {'running' if self.running else 'not running'}"
+
+    @classmethod
+    def get(cls):
+        return cls.objects.filter(pk=1).first()
+
+    @property
+    def running(self):
+        return self.beat_at is not None and timezone.now() - self.beat_at < self.STALE_AFTER

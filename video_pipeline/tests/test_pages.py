@@ -6,7 +6,7 @@ from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from video_pipeline.models import VideoJob
+from video_pipeline.models import VideoJob, WorkerStatus
 from video_pipeline.tests import samples
 from video_pipeline.tests.base import StagingMixin, make_user
 
@@ -164,3 +164,135 @@ class StageTests(TestCase):
         job.name = "Beach day"
         self.assertEqual(job.display_name, "Beach day")
         self.assertEqual(self.job(original_filename="A.B.MOV").extension, ".mov")
+
+
+DONE = {"state": "done", "progress": 100}
+
+
+class WorkerWarningTests(StagingMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.user = make_user()
+        self.client.force_login(self.user)
+
+    def warning_shown(self, response):
+        html = response.content.decode()
+        self.assertIn('id="vp-worker-warning"', html)
+        return 'id="vp-worker-warning" hidden' not in html
+
+    def test_never_started(self):
+        response = self.client.get(INDEX_URL)
+        self.assertTrue(self.warning_shown(response))
+        self.assertContains(response, "sudo systemctl restart casa-video-worker")
+
+    def test_running(self):
+        WorkerStatus.objects.create(pk=1, beat_at=timezone.now())
+        self.assertFalse(self.warning_shown(self.client.get(INDEX_URL)))
+
+    def test_stopped_a_while_ago(self):
+        WorkerStatus.objects.create(pk=1, beat_at=timezone.now() - timedelta(minutes=5))
+        response = self.client.get(INDEX_URL)
+        self.assertTrue(self.warning_shown(response))
+        self.assertContains(response, "It was last seen 5\xa0minutes ago.")
+
+    def test_stopped_seconds_ago(self):
+        WorkerStatus.objects.create(pk=1, beat_at=timezone.now() - timedelta(seconds=40))
+        self.assertContains(self.client.get(INDEX_URL), "It was last seen 40 seconds ago.")
+
+    def test_on_the_details_page_too(self):
+        job = self.make_job(self.user, state=State.EDITING, probe=samples.H264_EXPORT_NO_AUDIO)
+        self.assertTrue(self.warning_shown(self.client.get(reverse("video_pipeline:details", args=[job.id]))))
+
+
+class CopiesTests(StagingMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.user = make_user()
+        self.client.force_login(self.user)
+        WorkerStatus.objects.create(pk=1, beat_at=timezone.now(), activity="Plex copy: clip.mov")
+
+    def editing(self, encodes=None, **fields):
+        return self.make_job(self.user, state=State.EDITING, probe=samples.H264_EXPORT_NO_AUDIO,
+                             encodes=encodes or {}, **fields)
+
+    def test_page_one_says_where_the_copies_are(self):
+        self.editing({"hash": DONE, "plex": {"state": "running", "progress": 43}}, original_filename="a.mov")
+        self.editing({"hash": DONE, "plex": {"state": "failed", "error": "boom"}, "web": DONE},
+                     original_filename="b.mov")
+        uploading = self.make_job(self.user, original_filename="c.mov", bytes_received=8)
+        response = self.client.get(INDEX_URL)
+        self.assertContains(response, "Plex copy 43% · web copy waiting")
+        self.assertContains(response, "Plex copy failed")
+        self.assertContains(response, "Retry", count=1)
+        self.assertNotContains(response, reverse("video_pipeline:retry_encode", args=[uploading.id]))
+
+    def test_details_page_panel(self):
+        job = self.editing({"hash": DONE, "plex": {"state": "running", "progress": 43, "mode": "remux"}})
+        response = self.client.get(reverse("video_pipeline:details", args=[job.id]))
+        self.assertContains(response, f'data-status-url="{reverse("video_pipeline:status_json", args=[job.id])}" data-busy="1"')
+        self.assertContains(response, "Remuxing · 43%")
+        self.assertContains(response, "A remux:")
+        self.assertContains(response, 'id="vp-retry" hidden')
+
+    def test_details_page_when_all_is_done_or_failed(self):
+        job = self.editing({"hash": DONE, "plex": {"state": "failed", "error": "Unknown encoder"}, "web": DONE})
+        response = self.client.get(reverse("video_pipeline:details", args=[job.id]))
+        self.assertContains(response, 'data-busy="0"')
+        self.assertContains(response, "Unknown encoder")
+        self.assertNotContains(response, 'id="vp-retry" hidden')
+
+    def test_status_json(self):
+        job = self.editing({"hash": {"state": "running", "progress": 12}})
+        response = self.client.get(reverse("video_pipeline:status_json", args=[job.id]))
+        data = response.json()
+        self.assertEqual((data["state"], data["stage"], data["busy"], data["failed"]),
+                         ("editing", "needs details", True, False))
+        self.assertEqual([row["key"] for row in data["encodes"]], ["hash", "plex", "web"])
+        self.assertEqual(data["encodes"][0]["text"], "Reading the file · 12%")
+        self.assertEqual(data["worker"], {"running": True, "activity": "Plex copy: clip.mov"})
+
+    def test_status_json_access(self):
+        job = self.editing()
+        url = reverse("video_pipeline:status_json", args=[job.id])
+        self.assertEqual(self.client.post(url).status_code, 405)
+        missing = reverse("video_pipeline:status_json", args=["00000000-0000-0000-0000-000000000000"])
+        self.assertEqual(self.client.get(missing).status_code, 404)
+        self.client.logout()
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("logged out", response.json()["error"])
+
+    def test_retry_puts_failed_tasks_back(self):
+        job = self.editing({"hash": DONE, "plex": {"state": "failed", "error": "boom"},
+                            "web": {"state": "failed", "error": "boom"}},
+                           last_activity_at=timezone.now() - timedelta(days=2))
+        with self.assertLogs("video_pipeline.views", "INFO"):
+            response = self.client.post(reverse("video_pipeline:retry_encode", args=[job.id]))
+        self.assertRedirects(response, reverse("video_pipeline:details", args=[job.id]), fetch_redirect_response=False)
+        job.refresh_from_db()
+        self.assertEqual(job.encodes, {"hash": DONE, "plex": {"state": "pending", "progress": 0},
+                                       "web": {"state": "pending", "progress": 0}})
+        self.assertLess(timezone.now() - job.last_activity_at, timedelta(minutes=1))
+
+    def test_retry_with_nothing_failed(self):
+        job = self.editing({"hash": DONE, "plex": {"state": "running"}})
+        response = self.client.post(reverse("video_pipeline:retry_encode", args=[job.id]), follow=True)
+        self.assertContains(response, "has nothing to retry")
+        job.refresh_from_db()
+        self.assertEqual(job.encodes["plex"], {"state": "running"})
+
+    def test_retry_only_while_the_worker_serves_the_job(self):
+        job = self.make_job(self.user, state=State.CANCELED, with_files=False,
+                            encodes={"plex": {"state": "failed"}})
+        self.client.post(reverse("video_pipeline:retry_encode", args=[job.id]))
+        job.refresh_from_db()
+        self.assertEqual(job.encodes["plex"], {"state": "failed"})
+
+    def test_retry_is_staff_only_and_post_only(self):
+        job = self.editing({"plex": {"state": "failed"}})
+        url = reverse("video_pipeline:retry_encode", args=[job.id])
+        self.assertEqual(self.client.get(url).status_code, 405)
+        self.client.force_login(make_user("guest", staff=False))
+        self.assertEqual(self.client.post(url).status_code, 302)
+        job.refresh_from_db()
+        self.assertEqual(job.encodes["plex"], {"state": "failed"})

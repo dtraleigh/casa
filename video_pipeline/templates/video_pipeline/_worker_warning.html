@@ -1,0 +1,8 @@
+{% load video_pipeline_tags %}
+{# Shown while the worker's heartbeat is missing or older than 30 s. The details page's script hides and shows it as the heartbeat comes and goes. #}
+<div class="alert alert-warning" role="alert" id="vp-worker-warning"{% if worker_ok %} hidden{% endif %}>
+    <strong>The video worker isn't running,</strong> so uploads aren't being fingerprinted or encoded.
+    {% if worker.beat_at %}It was last seen {{ worker.beat_at|ago:True }}.{% endif %}
+    To start it on emo-server, run <code>sudo systemctl restart casa-video-worker</code>.
+    To see why it stopped, run <code>journalctl -u casa-video-worker -n 50</code>.
+</div>

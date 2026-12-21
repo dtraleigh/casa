@@ -12,6 +12,8 @@
 </nav>
 <h1 class="h3 mb-4 text-break">{{ job.display_name }}</h1>
 
+{% include 'video_pipeline/_worker_warning.html' %}
+
 <section class="card mb-4" aria-labelledby="vp-facts-title">
     <div class="card-body">
         <h2 class="h6 card-title" id="vp-facts-title">The video</h2>
@@ -47,10 +49,13 @@
     </div>
 </section>
 
+{% include 'video_pipeline/_copies.html' %}
+
 <div class="alert alert-info" role="note">
-    The upload is done and checked. The details form, the poster picker and Publish
-    are the next parts to be built. Until then, this video waits under
-    <strong>Unfinished</strong> on the Videos page.
+    The upload is done and checked, and its copies are made in the background.
+    The details form, the poster picker and Publish are the next parts to be
+    built. Until then, this video waits under <strong>Unfinished</strong> on the
+    Videos page.
 </div>
 
 <form method="post" action="{% url 'video_pipeline:cancel' job.id %}" class="d-flex flex-wrap gap-2"
