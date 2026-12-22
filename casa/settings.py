@@ -336,3 +336,8 @@ if len(sys.argv) > 1 and sys.argv[1] == 'test':
     LOGGING['handlers'] = {
         name: {'class': 'logging.NullHandler'} for name in LOGGING['handlers']
     }
+    # Nor do tests reach the real leoandjen, whatever .env says: with no token
+    # it counts as not set up. Tests that need it set a token and mock the calls,
+    # and a slip would go to the .test address, which doesn't exist.
+    LEOANDJEN_VIDEOS_API_URL = 'https://leoandjen.test/videos/api/'
+    LEOANDJEN_VIDEOS_API_TOKEN = ''
