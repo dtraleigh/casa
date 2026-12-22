@@ -29,6 +29,8 @@
     .vp-thumb img { display: block; height: 72px; width: auto; border-radius: calc(var(--bs-border-radius) - 2px); background: #000; }
     .vp-thumb.is-active { border-color: var(--bs-primary); }
     .vp-thumb span { display: block; font-size: .75rem; color: var(--bs-secondary-color); padding: .15rem 0; }
+    /* A 44 px tall touch area; the track and handle look the same. */
+    #vp-poster-range { height: 2.75rem; }
 </style>
 {% endblock %}
 
@@ -36,7 +38,7 @@
 <nav aria-label="breadcrumb">
     <ol class="breadcrumb">
         <li class="breadcrumb-item"><a href="{% url 'video_pipeline:index' %}">Videos</a></li>
-        <li class="breadcrumb-item text-break"><a href="{% url 'video_pipeline:details' job.id %}">{{ job.display_name }}</a></li>
+        <li class="breadcrumb-item vp-crumb-name"><a href="{% url 'video_pipeline:details' job.id %}">{{ job.display_name }}</a></li>
         <li class="breadcrumb-item active" aria-current="page">Poster</li>
     </ol>
 </nav>
@@ -60,7 +62,7 @@
             <span id="vp-poster-clock" class="fw-semibold">{{ current_clock }}</span>
             <span id="vp-poster-frame" class="text-body-secondary"></span>
         </div>
-        <input type="range" class="form-range my-2" id="vp-poster-range" aria-label="Poster time"
+        <input type="range" class="form-range" id="vp-poster-range" aria-label="Poster time"
                min="0" max="{{ last_time|stringformat:'.3f' }}" step="{{ frame_step|stringformat:'.6f' }}"
                value="{{ current|stringformat:'.3f' }}">
 

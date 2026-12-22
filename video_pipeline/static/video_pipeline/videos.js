@@ -1,6 +1,6 @@
 /* Casa video pipeline: page 1's chunked upload, Resume and Finish, the
- * details page's progress for the fingerprint and both copies, and the
- * confirm prompt on Cancel forms.
+ * details page's progress for the fingerprint and both copies, the duplicate
+ * warnings, and the confirm prompt on Cancel forms.
  *
  * The protocol is described in video_pipeline/views_upload.py: start, then one
  * PUT per chunk naming its offset, then finish. The server replies to every
@@ -15,6 +15,21 @@
         var question = event.target.getAttribute && event.target.getAttribute('data-vp-confirm');
         if (question && !window.confirm(question)) event.preventDefault();
     });
+
+    // Earlier uploads of the same file, as list items: a link to each, and
+    // where it stands. Used by the duplicate warnings on page 1 and pages 2 and 4.
+    function listEarlier(list, earlier) {
+        list.replaceChildren();
+        earlier.forEach(function (other) {
+            var item = document.createElement('li');
+            var name = document.createElement(other.url ? 'a' : 'span');
+            name.className = other.url ? 'alert-link text-break' : 'text-break';
+            if (other.url) name.href = other.url;
+            name.textContent = other.name;
+            item.append(name, ', ' + other.status);
+            list.append(item);
+        });
+    }
 
     // ---- Details page: the fingerprint and copies, refreshed from status.json
 
@@ -50,6 +65,11 @@
             document.getElementById('vp-retry').hidden = !status.failed;
             var warning = document.getElementById('vp-worker-warning');
             if (warning) warning.hidden = status.worker.running;
+            var duplicates = document.getElementById('vp-duplicates');
+            if (duplicates && status.duplicates) {
+                listEarlier(duplicates.querySelector('[data-vp-duplicate-list]'), status.duplicates);
+                duplicates.hidden = !status.duplicates.length;
+            }
         }
 
         function poll() {
@@ -87,6 +107,7 @@
 
     var csrf = box.dataset.csrf;
     var startUrl = box.dataset.startUrl;
+    var checkUrl = box.dataset.checkUrl;
     var maxBytes = Number(box.dataset.maxBytes);
     var extensions = box.dataset.extensions.split(' ');
 
@@ -100,6 +121,7 @@
     var progressText = $('vp-progress-text');
     var cancelButton = $('vp-cancel');
     var message = $('vp-message');
+    var earlier = $('vp-earlier');
 
     var chosen = null;        // the file picked, not yet sent
     var current = null;       // the upload under way
@@ -256,8 +278,23 @@
         chosen = file;
         $('vp-selected-name').textContent = file.name;
         $('vp-selected-size').textContent = formatBytes(file.size);
+        earlier.hidden = true;
         show('selected');
         $('vp-start').focus();
+        checkEarlier(file);
+    }
+
+    // Before anything is sent: has a file with this name and size been
+    // uploaded already? Only a warning, so a failed check is ignored.
+    function checkEarlier(file) {
+        var query = new URLSearchParams({ filename: file.name, size: String(file.size) });
+        fetch(checkUrl + '?' + query, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+            .then(function (resp) { return resp.ok ? resp.json() : null; })
+            .then(function (data) {
+                if (chosen !== file || !data || !data.earlier || !data.earlier.length) return;
+                listEarlier(earlier.querySelector('[data-vp-duplicate-list]'), data.earlier);
+                earlier.hidden = false;
+            }, function () { /* the upload doesn't depend on it */ });
     }
 
     fileInput.addEventListener('change', function () {

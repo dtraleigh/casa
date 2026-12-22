@@ -29,7 +29,8 @@ def _worker():
 @staff_page
 @require_http_methods(["GET", "POST"])
 def review_view(request, job_id):
-    """Page 4: everything about to happen, and Publish."""
+    """Page 4: everything about to happen, and Publish. Publish & upload
+    another sends the same POST with then=upload, and goes back to page 1."""
     job = get_object_or_404(VideoJob, pk=job_id)
     if job.state != VideoJob.State.EDITING:
         return redirect(job.continue_url or "video_pipeline:index")
@@ -40,6 +41,11 @@ def review_view(request, job_id):
             messages.error(request, str(exc))
             return redirect(job.continue_url or "video_pipeline:index")
         logger.info("Publish clicked for job %s (%s) by %s", job.id, job.original_filename, request.user.username)
+        if request.POST.get("then") == "upload":
+            # Publish & upload another: this one carries on in the background.
+            messages.success(request, f"Publishing {job.display_name}. It's under Unfinished until it's done, "
+                                      "so you can upload the next video now.")
+            return redirect("video_pipeline:index")
         return redirect("video_pipeline:status", job_id=job.id)
 
     problems = jobs.publish_problems(job)
@@ -63,6 +69,7 @@ def review_view(request, job_id):
         "busy": progress.busy(job),
         "failed": bool(progress.failed_keys(job)),
         "leoandjen_ready": leoandjen.configured(),
+        "duplicates": jobs.duplicates(job),
         **_worker(),
     })
 

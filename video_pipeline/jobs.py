@@ -11,7 +11,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
-from django.utils import timezone
+from django.utils import dateformat, timezone
 
 from . import folders, leoandjen, staging
 from .models import VideoJob
@@ -22,9 +22,54 @@ logger = logging.getLogger(__name__)
 # changed, so it never races a job that's being created.
 ORPHAN_GRACE = timedelta(hours=1)
 
+# The most earlier uploads a duplicate warning names.
+DUPLICATES_SHOWN = 5
+
 
 class StateError(Exception):
     """The job isn't in a state that allows this."""
+
+
+def _day(moment):
+    return dateformat.format(timezone.localtime(moment), "N j, Y")
+
+
+def _earlier(jobs):
+    """Earlier uploads for a duplicate warning: published ones first, then the
+    rest, newest first within each, as {name, status, url} dicts."""
+    jobs = sorted(jobs, key=lambda job: job.created_at, reverse=True)
+    jobs.sort(key=lambda job: job.state != VideoJob.State.PUBLISHED)
+    result = []
+    for job in jobs[:DUPLICATES_SHOWN]:
+        if job.state == VideoJob.State.PUBLISHED:
+            status = f"published {_day(job.published_at or job.created_at)}"
+        elif job.state in (VideoJob.State.QUEUED, VideoJob.State.PUBLISHING):
+            status = "being published now"
+        elif job.state == VideoJob.State.FAILED:
+            status = f"uploaded {_day(job.created_at)}, its publish failed"
+        else:
+            status = f"uploaded {_day(job.created_at)}, {job.stage}"
+        result.append({"name": job.display_name, "status": status, "url": job.continue_url or ""})
+    return result
+
+
+def duplicates(job):
+    """Other uploads of exactly this file (same SHA-256), for the warning on the
+    details and review pages. Empty until the fingerprint is done. Canceled
+    jobs don't count."""
+    if not job.sha256:
+        return []
+    return _earlier(VideoJob.objects.filter(sha256=job.sha256)
+                    .exclude(pk=job.pk).exclude(state=VideoJob.State.CANCELED))
+
+
+def earlier_uploads(filename, size):
+    """Finished uploads with this filename and size, checked when a file is
+    picked on page 1, before any of it is sent: on a phone over cellular,
+    that's the time to find out. An interrupted upload isn't listed, because
+    picking its file resumes it."""
+    return _earlier(VideoJob.objects.filter(original_filename=filename, size=size)
+                    .exclude(state__in=[VideoJob.State.CANCELED, VideoJob.State.UPLOADING]))
 
 
 def delete_staging_after_commit(job_id):

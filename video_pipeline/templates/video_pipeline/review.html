@@ -16,7 +16,7 @@
 <nav aria-label="breadcrumb">
     <ol class="breadcrumb">
         <li class="breadcrumb-item"><a href="{% url 'video_pipeline:index' %}">Videos</a></li>
-        <li class="breadcrumb-item text-break"><a href="{% url 'video_pipeline:details' job.id %}">{{ job.display_name }}</a></li>
+        <li class="breadcrumb-item vp-crumb-name"><a href="{% url 'video_pipeline:details' job.id %}">{{ job.display_name }}</a></li>
         <li class="breadcrumb-item active" aria-current="page">Review</li>
     </ol>
 </nav>
@@ -24,6 +24,7 @@
 <p class="text-body-secondary mb-4">Check everything, then Publish. You can close the page afterwards: the worker does the rest.</p>
 
 {% include 'video_pipeline/_worker_warning.html' %}
+{% include 'video_pipeline/_duplicates.html' %}
 {% if not leoandjen_ready %}
 <div class="alert alert-danger" role="alert">
     Casa can't reach leoandjen yet: <code>LEOANDJEN_VIDEOS_API_TOKEN</code> isn't set in its <code>.env</code>.
@@ -84,6 +85,7 @@
 <form method="post" class="d-flex flex-wrap align-items-center gap-2 mb-4">
     {% csrf_token %}
     <button type="submit" class="btn btn-primary btn-lg vp-tap">Publish</button>
+    <button type="submit" name="then" value="upload" class="btn btn-outline-primary btn-lg vp-tap">Publish &amp; upload another</button>
     <a class="btn btn-outline-secondary vp-tap d-inline-flex align-items-center" href="{% url 'video_pipeline:poster' job.id %}">Back to the poster</a>
     {% if busy %}<span class="small text-body-secondary">You can publish now: it waits for the copies to finish.</span>{% endif %}
     <button type="submit" form="vp-cancel" class="btn btn-outline-danger vp-tap ms-sm-auto">Cancel upload</button>

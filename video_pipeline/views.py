@@ -142,6 +142,7 @@ def details_view(request, job_id):
         "failed": bool(progress.failed_keys(job)),
         "worker": worker,
         "worker_ok": bool(worker and worker.running),
+        "duplicates": jobs.duplicates(job),
         "form": form,
         "values": values,
         "notes": notes,
@@ -277,7 +278,8 @@ def folder_new_view(request):
 @staff_api
 @require_GET
 def status_json_view(request, job_id):
-    """What the details page polls every 2 s while the worker has work to do."""
+    """What the details, review and status pages poll every 2 s while the
+    worker has work to do. `duplicates` appears once the fingerprint is done."""
     job = VideoJob.objects.filter(pk=job_id).first()
     if job is None:
         return JsonResponse({"error": "No such upload."}, status=404)
@@ -290,6 +292,7 @@ def status_json_view(request, job_id):
         "failed": bool(progress.failed_keys(job)),
         "worker": {"running": bool(worker and worker.running), "activity": worker.activity if worker else ""},
         "publish": {"steps": publish.display_steps(job), "error": job.error, "field_errors": job.field_errors},
+        "duplicates": jobs.duplicates(job),
     })
 
 

@@ -3,12 +3,14 @@ from django.urls import path
 from .views import (cancel_view, details_view, folder_new_view, folders_view, frame_view, index_view, poster_view,
                     retry_encode_view, status_json_view)
 from .views_publish import discard_view, edit_view, retry_view, review_view, status_view, thumb_view
-from .views_upload import chunk_view, finish_view, start_view
+from .views_upload import check_view, chunk_view, finish_view, start_view
 
 app_name = "video_pipeline"
 
 urlpatterns = [
     path("", index_view, name="index"),
+    # GET ?filename=&size=: earlier uploads of what looks like the same file.
+    path("upload/check/", check_view, name="upload_check"),
     path("upload/start/", start_view, name="upload_start"),
     # The folder pickers: GET ?path= lists subfolders; POST {parent, name} makes one.
     path("folders/", folders_view, name="folders"),

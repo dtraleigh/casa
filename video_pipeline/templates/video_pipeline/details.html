@@ -19,12 +19,13 @@
 <nav aria-label="breadcrumb">
     <ol class="breadcrumb">
         <li class="breadcrumb-item"><a href="{% url 'video_pipeline:index' %}">Videos</a></li>
-        <li class="breadcrumb-item active text-break" aria-current="page">{{ job.display_name }}</li>
+        <li class="breadcrumb-item active vp-crumb-name" aria-current="page">{{ job.display_name }}</li>
     </ol>
 </nav>
 <h1 class="h3 mb-4 text-break">{{ job.display_name }}</h1>
 
 {% include 'video_pipeline/_worker_warning.html' %}
+{% include 'video_pipeline/_duplicates.html' %}
 
 <div class="row g-4 mb-4">
     <div class="col-lg-6">

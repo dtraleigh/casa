@@ -1,0 +1,10 @@
+{# Other uploads of exactly this file (same fingerprint). videos.js fills it in from status.json when the fingerprint finishes. #}
+<div class="alert alert-warning" id="vp-duplicates" role="status"{% if not duplicates %} hidden{% endif %}>
+    <strong>You've uploaded this file before.</strong> It's the same file as:
+    <ul class="mb-1" data-vp-duplicate-list>
+        {% for other in duplicates %}
+        <li>{% if other.url %}<a class="alert-link text-break" href="{{ other.url }}">{{ other.name }}</a>{% else %}<span class="text-break">{{ other.name }}</span>{% endif %}, {{ other.status }}</li>
+        {% endfor %}
+    </ul>
+    <span class="small">Nothing stops you publishing it again, but that makes a second video on leoandjen and a second Plex copy.</span>
+</div>

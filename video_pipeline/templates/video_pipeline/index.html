@@ -15,6 +15,7 @@
 
 <section class="card mb-4" id="vp-upload" aria-labelledby="vp-upload-title"
          data-start-url="{% url 'video_pipeline:upload_start' %}"
+         data-check-url="{% url 'video_pipeline:upload_check' %}"
          data-csrf="{{ csrf_token }}"
          data-max-bytes="{{ max_bytes }}"
          data-extensions="{{ extensions|join:' ' }}">
@@ -35,6 +36,11 @@
         <div id="vp-selected" hidden>
             <p class="mb-0 fw-semibold text-break" id="vp-selected-name"></p>
             <p class="text-body-secondary mb-3" id="vp-selected-size"></p>
+            <div class="alert alert-warning" id="vp-earlier" role="status" hidden>
+                <strong>You may have uploaded this file before.</strong> The same name and size as:
+                <ul class="mb-1" data-vp-duplicate-list></ul>
+                <span class="small">You can still upload it.</span>
+            </div>
             <div class="d-flex flex-wrap gap-2">
                 <button type="button" class="btn btn-primary vp-tap" id="vp-start">
                     <i class="bi bi-upload me-2" aria-hidden="true"></i>Upload

@@ -17,7 +17,7 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
-from django.views.decorators.http import require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from . import extract, jobs, probe, staging, uploads
 from .access import staff_api
@@ -44,6 +44,19 @@ def upload_info(job, resumed=False):
 
 def _error(message, status, **extra):
     return JsonResponse({"error": message, **extra}, status=status)
+
+
+@staff_api
+@require_GET
+def check_view(request):
+    """?filename=&size=: earlier uploads with the same name and size, asked
+    when a file is picked, before anything is sent. A warning, never a block."""
+    try:
+        filename = uploads.clean_filename(request.GET.get("filename"))
+        size = int(request.GET.get("size", ""))
+    except (TypeError, ValueError):
+        return _error("Send the file's name and size.", 400)
+    return JsonResponse({"earlier": jobs.earlier_uploads(filename, size)})
 
 
 @staff_api

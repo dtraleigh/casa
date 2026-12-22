@@ -21,6 +21,11 @@
     /* Page 1's Recent uploads cards: every image 16:9, cropped to fill. */
     .vp-card-img { aspect-ratio: 16 / 9; object-fit: cover; background: var(--bs-tertiary-bg); }
     .vp-card:hover { border-color: var(--bs-primary); }
+    /* Breadcrumbs stay on one line: a long name is cut short there, and the
+       page's heading shows it in full. */
+    .breadcrumb { flex-wrap: nowrap; }
+    .breadcrumb-item { flex-shrink: 0; white-space: nowrap; }
+    .breadcrumb-item.vp-crumb-name { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 </style>
 {% endblock %}
 
