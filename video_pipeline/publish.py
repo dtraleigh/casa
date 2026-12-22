@@ -328,7 +328,7 @@ class Publisher:
             self._finish_record("archive", job.archive_dir)
             return f"Archived as {self.delivered['archive']['display']}."
         folder = folders.resolve(job.archive_dir)[0]
-        wanted = folders.safe_filename(job.original_filename)
+        wanted = folders.archive_filename(job.base_name, job.original_filename)
         if not source.exists():
             raise StepFailed("The uploaded file is missing from staging.")
 

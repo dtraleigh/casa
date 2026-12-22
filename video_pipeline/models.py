@@ -58,6 +58,9 @@ class VideoJob(models.Model):
 
     # Upload
     original_filename = models.CharField(max_length=255)
+    # Typed on page 1, optional. Page 2 starts with it as the Name and in the
+    # base filename, "<title> - <date taken>".
+    title = models.CharField(max_length=200, blank=True)
     size = models.BigIntegerField()
     bytes_received = models.BigIntegerField(default=0)
     sha256 = models.CharField(max_length=64, blank=True, db_index=True)
@@ -98,7 +101,7 @@ class VideoJob(models.Model):
 
     @property
     def display_name(self):
-        return self.name or self.original_filename
+        return self.name or self.title or self.original_filename
 
     @property
     def extension(self):

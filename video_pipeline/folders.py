@@ -174,12 +174,19 @@ def safe_filename(name, max_length=MAX_NAME, fallback="video"):
 
 
 def safe_base(name, max_length=200, fallback="video"):
-    """The base filename the Plex and web copies are named from (no extension),
-    made Windows-safe the same way."""
+    """The base filename the archived original, the Plex copy and the web
+    files are named from (no extension), made Windows-safe the same way."""
     base = _clean(name or "").rstrip(". ")[:max_length].rstrip(". ") or fallback
     if base.split(".")[0].rstrip(" ").upper() in RESERVED_NAMES:
         base = base[:max_length - 1] + "_"
     return base
+
+
+def archive_filename(base, original_filename):
+    """The archived original's name: the base filename, with the extension the
+    original was uploaded with ("IMG_6169.MOV" archives as "<base>.MOV")."""
+    base = base or PureWindowsPath(original_filename).stem
+    return safe_filename(base + PureWindowsPath(original_filename).suffix)
 
 
 def _clean(text):

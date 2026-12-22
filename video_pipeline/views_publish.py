@@ -55,7 +55,7 @@ def review_view(request, job_id):
         return redirect(f"video_pipeline:{page}", job_id=job.id)
 
     options = leoandjen.options()
-    archive_name = folders.safe_filename(job.original_filename)
+    archive_name = folders.archive_filename(job.base_name, job.original_filename)
     return render(request, "video_pipeline/review.html", {
         "job": job,
         "albums": _named(job.album_ids, job.new_album_names, options["albums"]),

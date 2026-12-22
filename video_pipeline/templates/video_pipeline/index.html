@@ -41,6 +41,12 @@
                 <ul class="mb-1" data-vp-duplicate-list></ul>
                 <span class="small">You can still upload it.</span>
             </div>
+            <div class="mb-3" style="max-width: 32rem">
+                <label class="form-label" for="vp-title">Title <span class="text-body-secondary">(optional)</span></label>
+                <input type="text" class="form-control" id="vp-title" maxlength="{{ max_title }}"
+                       enterkeyhint="go" autocomplete="off" aria-describedby="vp-title-help">
+                <div class="form-text" id="vp-title-help">Becomes the video's name, and its filenames as "title - date taken". You can change both on the next page.</div>
+            </div>
             <div class="d-flex flex-wrap gap-2">
                 <button type="button" class="btn btn-primary vp-tap" id="vp-start">
                     <i class="bi bi-upload me-2" aria-hidden="true"></i>Upload
@@ -76,7 +82,7 @@
                     <div class="fw-semibold text-break">{{ job.display_name }}</div>
                     <div class="small text-body-secondary">
                         <span class="badge {% if job.state == 'failed' %}text-bg-danger{% elif job.state == 'uploading' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">{{ job.stage }}</span>
-                        {% if job.name %}{{ job.original_filename }} ·{% endif %}
+                        {% if job.name or job.title %}{{ job.original_filename }} ·{% endif %}
                         {{ job.size|filesizeformat }}
                         · last activity {{ job.last_activity_at|ago }}
                         · holds {{ job.disk_bytes|filesizeformat }} in staging

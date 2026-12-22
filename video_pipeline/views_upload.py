@@ -63,18 +63,21 @@ def check_view(request):
 @require_POST
 def start_view(request):
     """Create a job after checking the file's name and size, and staging's room.
+    The optional title is kept for page 2's Name and base filename.
 
     Picking a file that matches an interrupted upload of yours (same name and
-    size) resumes that upload instead of starting a second copy.
+    size) resumes that upload instead of starting a second copy. A title typed
+    this time replaces the earlier one; none leaves it as it was.
     """
     try:
         data = json.loads(request.body)
         filename = uploads.clean_filename(data.get("filename"))
         size = data.get("size")
+        title, problem = uploads.clean_title(data.get("title"))
     except (ValueError, AttributeError):
         return _error("The request wasn't valid JSON.", 400)
 
-    problem = uploads.check_new_upload(filename, size)
+    problem = problem or uploads.check_new_upload(filename, size)
     if problem:
         return _error(problem, 400)
     try:
@@ -88,6 +91,9 @@ def start_view(request):
                         original_filename=filename, size=size)
                 .order_by("-last_activity_at").first())
     if existing is not None and staging.job_dir(existing.id).is_dir():
+        if title and title != existing.title:
+            existing.title = title
+            existing.save(update_fields=["title"])
         logger.info("Upload of %s resumed at %s of %s bytes by %s (job %s)",
                     filename, existing.bytes_received, size, request.user.username, existing.id)
         return JsonResponse(upload_info(existing, resumed=True))
@@ -97,7 +103,8 @@ def start_view(request):
         return _error(problem, 507)
 
     # By id: request.user is a lazy wrapper, which AiLabRouter.allow_relation can't inspect.
-    job = VideoJob.objects.create(created_by_id=request.user.pk, original_filename=filename, size=size)
+    job = VideoJob.objects.create(created_by_id=request.user.pk, original_filename=filename, size=size,
+                                  title=title)
     try:
         staging.create_job_dir(job)
     except (OSError, staging.StagingUnavailable) as exc:

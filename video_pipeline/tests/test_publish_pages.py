@@ -57,7 +57,7 @@ class ReviewTests(PagesTestCase):
         self.assertContains(response, "Beach day")
         self.assertContains(response, "Christmas")
         self.assertContains(response, 'Ski trip <span class="badge text-bg-info">new</span>')
-        self.assertContains(response, r"\\server\share\Archive\2026\IMG 1.MOV")
+        self.assertContains(response, r"\\server\share\Archive\2026\Beach Day.MOV")
         self.assertContains(response, r"\\server\share\Archive\Plex\Beach Day_n.mp4")
         self.assertContains(response, "Beach Day_web.mp4 + Beach Day_web.jpg")
         self.assertContains(response, f'{self.url("frame", job)}?t=3.000&amp;size=preview')

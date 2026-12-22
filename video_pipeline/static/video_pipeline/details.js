@@ -7,6 +7,8 @@
  * - The folder pickers browse the archive root through the folders
  *   endpoint, which lists folders only, and can make a new folder.
  * - The preview of where the files go follows the pickers and the base name.
+ * - With a title from page 1, the base name follows Date taken until it's
+ *   edited by hand.
  *
  * Without JavaScript the form still saves what's in it.
  */
@@ -20,8 +22,9 @@
     var foldersUrl = form.dataset.foldersUrl;
     var folderNewUrl = form.dataset.folderNewUrl;
     var csrf = form.dataset.csrf;
-    var archiveFilename = form.dataset.archiveFilename;
+    var archiveExtension = form.dataset.archiveExtension;
     var baseInput = document.getElementById('id_base_name');
+    var dateInput = document.getElementById('id_date_shot');
 
     function tidy(text) {
         return text.trim().replace(/\s+/g, ' ');
@@ -71,7 +74,8 @@
 
     form.querySelectorAll('[data-vp-date]').forEach(function (button) {
         button.addEventListener('click', function () {
-            document.getElementById('id_date_shot').value = button.dataset.vpDate;
+            dateInput.value = button.dataset.vpDate;
+            dateInput.dispatchEvent(new Event('input', { bubbles: true }));
         });
     });
 
@@ -97,13 +101,34 @@
     function updatePreview() {
         var base = safeBase(baseInput.value);
         var set = function (key, text) { form.querySelector('[data-vp-preview="' + key + '"]').textContent = text; };
-        set('archive', pickedDisplay('archive_dir') + '\\' + archiveFilename);
+        set('archive', pickedDisplay('archive_dir') + '\\' + base + archiveExtension);
         set('plex', pickedDisplay('plex_dir') + '\\' + base + '_n.mp4');
         set('web', base + '_web.mp4 + ' + base + '_web.jpg');
     }
 
     baseInput.addEventListener('input', updatePreview);
     updatePreview();
+
+    // With a title from page 1 the base filename is "<title> - <date taken>"
+    // (the title alone while there's no date). It follows the date for as
+    // long as it still reads that way, so editing it by hand stops that. The
+    // server made the title's part safe, so nothing is cleaned here.
+    if (baseInput.dataset.vpTitleAlone !== undefined) {
+        var titled = function (day) {
+            return day ? baseInput.dataset.vpTitleDated + ' - ' + day : baseInput.dataset.vpTitleAlone;
+        };
+        var lastDay = dateInput.value;
+        var followDate = function () {
+            if (dateInput.value === lastDay) return;
+            if (baseInput.value === titled(lastDay)) {
+                baseInput.value = titled(dateInput.value);
+                updatePreview();
+            }
+            lastDay = dateInput.value;
+        };
+        dateInput.addEventListener('input', followDate);
+        dateInput.addEventListener('change', followDate);
+    }
 
     // ---- Folder pickers
 

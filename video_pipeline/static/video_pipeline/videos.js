@@ -1,4 +1,5 @@
-/* Casa video pipeline: page 1's chunked upload, Resume and Finish, the
+/* Casa video pipeline: page 1's chunked upload (with its optional title,
+ * sent at start), Resume and Finish, the
  * details page's progress for the fingerprint and both copies, the duplicate
  * warnings, and the confirm prompt on Cancel forms.
  *
@@ -122,6 +123,7 @@
     var cancelButton = $('vp-cancel');
     var message = $('vp-message');
     var earlier = $('vp-earlier');
+    var titleInput = $('vp-title');
 
     var chosen = null;        // the file picked, not yet sent
     var current = null;       // the upload under way
@@ -332,20 +334,30 @@
         if (chosen) upload(chosen, null);
     });
 
+    // Enter (Go on a phone's keyboard) in the title starts the upload.
+    titleInput.addEventListener('keydown', function (event) {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        event.preventDefault();
+        if (chosen) upload(chosen, null);
+    });
+
     // ---- Sending
 
     function upload(file, info) {
         var job = { file: file, info: null, xhr: null, canceled: false, samples: [] };
+        // Resume upload, from the Unfinished list, keeps the title the upload already has.
+        var title = info ? '' : titleInput.value.trim();
         current = job;
         chosen = null;
         say('');
-        $('vp-progress-name').textContent = file.name + ' · ' + formatBytes(file.size);
+        $('vp-progress-name').textContent = (title ? title + ' · ' : '') + file.name + ' · ' + formatBytes(file.size);
         cancelButton.disabled = false;
         show('progress');
         setProgress(info ? info.offset : 0, file.size, 'Starting…');
         keepAwake();
 
-        var started = info ? Promise.resolve(info) : request(startUrl, 'POST', { filename: file.name, size: file.size });
+        var started = info ? Promise.resolve(info)
+            : request(startUrl, 'POST', { filename: file.name, size: file.size, title: title });
         started.then(function (data) {
             job.info = data;
             if (job.canceled) {

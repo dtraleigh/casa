@@ -1,4 +1,4 @@
-"""Checks for a new upload, and writing one chunk of it to disk."""
+"""Checks for a new upload and its title, and writing one chunk of it to disk."""
 import os
 from pathlib import PureWindowsPath
 
@@ -17,6 +17,9 @@ SPACE_FACTOR = 3
 # How much of a chunk is read from the request at a time.
 READ_BYTES = 1024 * 1024
 
+# The title becomes the Name, so it has leoandjen's limit for names.
+MAX_TITLE = 200
+
 
 def clean_filename(raw):
     """The bare filename the browser sent, without any folder part."""
@@ -24,6 +27,18 @@ def clean_filename(raw):
         return ""
     # PureWindowsPath splits on both / and \.
     return PureWindowsPath(raw.strip()).name.strip()
+
+
+def clean_title(raw):
+    """(title, problem): page 1's optional title, trimmed, or the reason it can't be used."""
+    if raw is None:
+        return "", None
+    if not isinstance(raw, str):
+        return "", "The title must be text."
+    title = raw.strip()
+    if len(title) > MAX_TITLE:
+        return "", f"The title can be at most {MAX_TITLE} characters."
+    return title, None
 
 
 def check_new_upload(filename, size):

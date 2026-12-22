@@ -4,6 +4,7 @@ fingerprint or copy, and the status JSON the details page polls."""
 import json
 import logging
 import math
+from pathlib import PurePath
 
 from django.conf import settings
 from django.contrib import messages
@@ -49,6 +50,7 @@ def index_view(request):
         "staging_dir": settings.VIDEO_PIPELINE_STAGING_DIR,
         "extensions": uploads.ACCEPTED_EXTENSIONS,
         "max_bytes": settings.VIDEO_PIPELINE_MAX_UPLOAD_BYTES,
+        "max_title": uploads.MAX_TITLE,
     })
 
 
@@ -128,11 +130,12 @@ def details_view(request, job_id):
         {"field": name, "label": label, "help": help_text, "rel": values.get(name) or "",
          "display": folders.display(values.get(name) or ""), "errors": form[name].errors}
         for name, label, help_text in (
-            ("archive_dir", "Archive folder", "The original goes here, untouched."),
+            ("archive_dir", "Archive folder", "The original goes here, under the base filename."),
             ("plex_dir", "Plex folder", "The Plex copy goes here."),
         )
     ]
     worker = WorkerStatus.get()
+    archive_name = folders.archive_filename(values.get("base_name"), job.original_filename)
     return render(request, "video_pipeline/details.html", {
         "job": job,
         "facts": job.facts,
@@ -154,7 +157,11 @@ def details_view(request, job_id):
         "pickers": pickers,
         "root_problem": root_problem,
         "locked": locked,
-        "archive_filename": folders.safe_filename(job.original_filename),
+        "archive_filename": archive_name,
+        "archive_extension": PurePath(archive_name).suffix,
+        # With a title from page 1, the base filename follows Date taken
+        # while it still reads "<title> - <date>" (details.js).
+        "title_base": details.title_parts(job.title) if job.title and not locked else None,
     })
 
 

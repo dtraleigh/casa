@@ -86,7 +86,7 @@ class HappyPathTests(PublishTestCase):
         job = self.queued()
         self.publish(job)
         self.assertEqual(job.state, State.PUBLISHED, job.error)
-        archived = self.root / "2026" / "Christmas" / "clip.mov"
+        archived = self.root / "2026" / "Christmas" / "Beach Day.mov"
         plex = self.root / "Plex" / "Beach Day_n.mp4"
         self.assertEqual(archived.read_bytes(), ORIGINAL)
         self.assertEqual(plex.read_bytes(), PLEX)
@@ -95,7 +95,7 @@ class HappyPathTests(PublishTestCase):
         self.assertEqual((job.leoandjen_video_id, job.leoandjen_url), (12, PUBLISHED["url"]))
         self.assertLess(timezone.now() - job.published_at, timedelta(minutes=1))
         self.assertEqual(set(self.steps(job).values()), {"done"})
-        self.assertEqual(job.delivered_paths, {"archive": r"\\server\share\Archive\2026\Christmas\clip.mov",
+        self.assertEqual(job.delivered_paths, {"archive": r"\\server\share\Archive\2026\Christmas\Beach Day.mov",
                                                "plex": r"\\server\share\Archive\Plex\Beach Day_n.mp4"})
         call = self.leo.create.call_args
         self.assertEqual(call.args[1:], (staging.copy_path(job.id, "web"), publish.poster_path(job.id)))
@@ -109,30 +109,30 @@ class HappyPathTests(PublishTestCase):
         self.assertEqual(job.delivered["poster"], {"time": 7.4, "width": 1920, "height": 1080})
 
     def test_names_that_are_taken_get_a_number(self):
-        (self.root / "2026" / "Christmas" / "CLIP.MOV").write_bytes(b"a different video")
+        (self.root / "2026" / "Christmas" / "BEACH DAY.MOV").write_bytes(b"a different video")
         (self.root / "Plex" / "beach day_n.mp4").write_bytes(b"another plex copy")
         job = self.queued()
         self.publish(job)
-        self.assertEqual((self.root / "2026" / "Christmas" / "clip (2).mov").read_bytes(), ORIGINAL)
+        self.assertEqual((self.root / "2026" / "Christmas" / "Beach Day (2).mov").read_bytes(), ORIGINAL)
         self.assertEqual((self.root / "Plex" / "Beach Day_n (2).mp4").read_bytes(), PLEX)
-        self.assertEqual((self.root / "2026" / "Christmas" / "CLIP.MOV").read_bytes(), b"a different video")
+        self.assertEqual((self.root / "2026" / "Christmas" / "BEACH DAY.MOV").read_bytes(), b"a different video")
 
     def test_same_name_and_size_but_different_bytes_isnt_already_archived(self):
         impostor = bytearray(ORIGINAL)
         impostor[0] ^= 1
-        (self.root / "2026" / "Christmas" / "clip.mov").write_bytes(bytes(impostor))
+        (self.root / "2026" / "Christmas" / "Beach Day.mov").write_bytes(bytes(impostor))
         job = self.queued()
         self.publish(job)
         self.assertFalse(job.delivered["archive"]["already"])
-        self.assertEqual((self.root / "2026" / "Christmas" / "clip (2).mov").read_bytes(), ORIGINAL)
+        self.assertEqual((self.root / "2026" / "Christmas" / "Beach Day (2).mov").read_bytes(), ORIGINAL)
 
     def test_an_original_thats_already_archived(self):
-        (self.root / "2026" / "Christmas" / "clip.mov").write_bytes(ORIGINAL)
+        (self.root / "2026" / "Christmas" / "Beach Day.mov").write_bytes(ORIGINAL)
         job = self.queued()
         self.publish(job)
         self.assertEqual(job.state, State.PUBLISHED)
         self.assertTrue(job.delivered["archive"]["already"])
-        self.assertEqual(sorted(p.name for p in (self.root / "2026" / "Christmas").iterdir()), ["clip.mov"])
+        self.assertEqual(sorted(p.name for p in (self.root / "2026" / "Christmas").iterdir()), ["Beach Day.mov"])
         self.assertIn("Already archived", publish.step_rows(job)[3]["detail"])
 
 
@@ -172,7 +172,7 @@ class FailureTests(PublishTestCase):
         self.publish(job)
         self.assertEqual(job.state, State.PUBLISHED)
         # Moved once, not again: no " (2)".
-        self.assertEqual(sorted(p.name for p in (self.root / "2026" / "Christmas").iterdir()), ["clip.mov"])
+        self.assertEqual(sorted(p.name for p in (self.root / "2026" / "Christmas").iterdir()), ["Beach Day.mov"])
         self.assertEqual(sorted(p.name for p in (self.root / "Plex").iterdir()), ["Beach Day_n.mp4"])
 
     def test_a_lost_answer_is_found_on_retry(self):
@@ -230,7 +230,7 @@ class FailureTests(PublishTestCase):
 class RecoveryTests(PublishTestCase):
     def test_a_move_that_finished_before_the_worker_died(self):
         job = self.queued()
-        target = self.root / "2026" / "Christmas" / "clip.mov"
+        target = self.root / "2026" / "Christmas" / "Beach Day.mov"
         shutil.move(staging.original_path(job), target)
         VideoJob.objects.filter(pk=job.pk).update(delivered={
             "steps": {"encodes": {"state": "done"}, "poster": {"state": "done"}},
@@ -239,7 +239,7 @@ class RecoveryTests(PublishTestCase):
         self.publish(job)
         self.assertEqual(job.state, State.PUBLISHED, job.error)
         self.assertEqual(target.read_bytes(), ORIGINAL)
-        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["clip.mov"])
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["Beach Day.mov"])
 
     def test_shutdown_mid_publish_puts_it_back_in_the_queue(self):
         job = self.queued()
@@ -261,9 +261,9 @@ class RecoveryTests(PublishTestCase):
         with mock.patch.object(publish, "same_disk", return_value=False):
             self.publish(job)
         self.assertEqual(job.state, State.PUBLISHED, job.error)
-        archived = self.root / "2026" / "Christmas" / "clip.mov"
+        archived = self.root / "2026" / "Christmas" / "Beach Day.mov"
         self.assertEqual(archived.read_bytes(), ORIGINAL)
-        self.assertEqual([p.name for p in archived.parent.iterdir()], ["clip.mov"])  # no .partial left
+        self.assertEqual([p.name for p in archived.parent.iterdir()], ["Beach Day.mov"])  # no .partial left
 
     def test_a_copy_that_doesnt_match_is_thrown_away(self):
         job = self.queued(sha256="0" * 64)
@@ -301,7 +301,7 @@ class StateChangeTests(PublishTestCase):
         with self.captureOnCommitCallbacks(execute=True):
             job, outcome = jobs.discard(job.id)
         self.assertEqual((outcome, job.state), ("discarded", State.CANCELED))
-        self.assertTrue((self.root / "2026" / "Christmas" / "clip.mov").exists())
+        self.assertTrue((self.root / "2026" / "Christmas" / "Beach Day.mov").exists())
         self.assertFalse((self.root / "Plex" / "Beach Day_n.mp4").exists())
         self.assertFalse(staging.job_dir(job.id).exists())
 

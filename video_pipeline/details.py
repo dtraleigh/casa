@@ -2,13 +2,16 @@
 
 Before the details are first saved, the form starts with:
 
-- Name: the filename stem, with "_" as spaces.
+- Name: the title typed on page 1, exactly. Without one, the filename stem,
+  with "_" as spaces.
 - Date taken: the best detected date (extract.py), with where it came from.
 - Coordinates: the file's GPS; if none, those of the last video published
   through Casa, if that was within the last hour (as leoandjen's own form does).
 - Folders: the ones the last published job used, if they still exist;
   otherwise the root.
-- Base filename: the filename stem, made safe for Windows.
+- Base filename: "<title> - <date taken>" (the date as YYYY-MM-DD, left off
+  while there's none), made safe for Windows. Without a title, the filename
+  stem, made safe for Windows. It names the archived original too.
 
 After that, the form shows what was saved.
 """
@@ -24,10 +27,25 @@ from .forms import MAX_NAME
 from .models import VideoJob
 
 RECENT_COORDINATES = timedelta(hours=1)
+DATED_SUFFIX = " - YYYY-MM-DD"
 
 
 def stem(job):
     return PureWindowsPath(job.original_filename).stem
+
+
+def title_parts(title):
+    """The title as it starts a base filename: (with a date after it, alone).
+    With a date, it's shortened if need be so the date still fits."""
+    return (folders.safe_base(title, max_length=MAX_NAME - len(DATED_SUFFIX)), folders.safe_base(title))
+
+
+def titled_base(title, day):
+    """ "<title> - YYYY-MM-DD", or the title alone when there's no date yet."""
+    dated, alone = title_parts(title)
+    if not day:
+        return alone
+    return f"{dated} - {day.isoformat() if hasattr(day, 'isoformat') else day}"
 
 
 def ensure_detected(job):
@@ -76,17 +94,17 @@ def initial(job):
 
     notes = {}
     values = {
-        "name": " ".join(stem(job).replace("_", " ").split())[:MAX_NAME],
+        "name": job.title or " ".join(stem(job).replace("_", " ").split())[:MAX_NAME],
         "description": "",
         "albums": [],
         "tags": [],
-        "base_name": folders.safe_base(stem(job)),
     }
 
     chosen = extract.preselected_date(job.detected)
     values["date_shot"] = chosen["date"] if chosen else None
     if chosen:
         notes["date"] = f"From {chosen['source']}."
+    values["base_name"] = titled_base(job.title, values["date_shot"]) if job.title else folders.safe_base(stem(job))
 
     found = (job.detected or {}).get("gps")
     recent = recent_coordinates(job)

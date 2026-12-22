@@ -73,7 +73,7 @@
       data-folders-url="{% url 'video_pipeline:folders' %}"
       data-folder-new-url="{% url 'video_pipeline:folder_new' %}"
       data-csrf="{{ csrf_token }}"
-      data-archive-filename="{{ archive_filename }}">
+      data-archive-extension="{{ archive_extension }}">
     {% csrf_token %}
     <div class="card-body">
         <h2 class="h5 card-title mb-3">Details</h2>
@@ -190,9 +190,11 @@
             <div class="mb-3">
                 <label class="form-label" for="id_base_name">Base filename</label>
                 <input type="text" name="base_name" id="id_base_name" maxlength="200" required{% if locked %} readonly{% endif %}
-                       class="form-control{% if form.base_name.errors %} is-invalid{% endif %}" value="{{ values.base_name }}">
+                       class="form-control{% if form.base_name.errors %} is-invalid{% endif %}" value="{{ values.base_name }}"
+                       {% if title_base %}data-vp-title-dated="{{ title_base.0 }}" data-vp-title-alone="{{ title_base.1 }}"{% endif %}>
                 {% for error in form.base_name.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
-                <div class="form-text">Names the Plex copy and the web files. Characters Windows can't use become _.</div>
+                <div class="form-text">Names the archived original, the Plex copy and the web files. Characters Windows can't use become _.
+                    {% if title_base %}It follows Date taken until you change it.{% endif %}</div>
             </div>
 
             <h3 class="h6">Where the files go</h3>
