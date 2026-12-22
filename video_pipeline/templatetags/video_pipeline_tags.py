@@ -1,10 +1,36 @@
+import hashlib
+import os
 from datetime import date
+from functools import lru_cache
 
 from django import template
+from django.contrib.staticfiles import finders
+from django.templatetags.static import static
 from django.utils import timezone
 from django.utils.timesince import timesince
 
 register = template.Library()
+
+
+@register.simple_tag
+def static_versioned(path):
+    """{% static %} plus "?v=" and a fingerprint of the file. nginx serves
+    static files with no caching rules, so a browser may keep using a script
+    it fetched earlier for hours; a new fingerprint after a deploy makes it
+    fetch the new one, so a page and its script always match."""
+    found = finders.find(path)
+    if not found:
+        return static(path)
+    stat = os.stat(found)
+    return f"{static(path)}?v={_fingerprint(found, stat.st_mtime_ns, stat.st_size)}"
+
+
+@lru_cache(maxsize=32)
+def _fingerprint(file, mtime_ns, size):
+    """The start of the file's SHA-256. The time and size are in the arguments
+    so a changed file is read again, even without a restart."""
+    with open(file, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:12]
 
 
 @register.filter

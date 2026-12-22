@@ -1,5 +1,5 @@
 {% extends 'video_pipeline/base.html' %}
-{% load static %}
+{% load static video_pipeline_tags %}
 
 {% block vp_title %}Poster · {{ job.display_name }}{% endblock %}
 
@@ -103,6 +103,6 @@
 
 {% block extra_js %}
     {{ block.super }}
-    <script src="{% static 'video_pipeline/videos.js' %}"></script>
-    <script src="{% static 'video_pipeline/poster.js' %}"></script>
+    <script src="{% static_versioned 'video_pipeline/videos.js' %}"></script>
+    <script src="{% static_versioned 'video_pipeline/poster.js' %}"></script>
 {% endblock %}

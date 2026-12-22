@@ -74,7 +74,9 @@
             <dt class="col-sm-2">Archive</dt><dd class="col-sm-10"><code>{{ archive_path }}</code></dd>
             <dt class="col-sm-2">Plex</dt><dd class="col-sm-10"><code>{{ plex_path }}</code></dd>
             <dt class="col-sm-2">Web</dt>
-            <dd class="col-sm-10 mb-0">leoandjen.com/videos ← <code>{{ job.base_name }}_web.mp4 + {{ job.base_name }}_web.jpg</code></dd>
+            <dd class="col-sm-10">leoandjen.com/videos ← <code>{{ job.base_name }}_web.mp4</code></dd>
+            <dt class="col-sm-2">Web poster</dt>
+            <dd class="col-sm-10 mb-0">leoandjen.com/videos ← <code>{{ job.base_name }}_web.jpg</code></dd>
         </dl>
         <p class="small text-body-secondary mt-2 mb-0">A name that's already taken in a folder gets " (2)" rather than replacing the file there.</p>
     </div>
@@ -99,5 +101,5 @@
 
 {% block extra_js %}
     {{ block.super }}
-    <script src="{% static 'video_pipeline/videos.js' %}"></script>
+    <script src="{% static_versioned 'video_pipeline/videos.js' %}"></script>
 {% endblock %}

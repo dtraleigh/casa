@@ -103,7 +103,8 @@
         var set = function (key, text) { form.querySelector('[data-vp-preview="' + key + '"]').textContent = text; };
         set('archive', pickedDisplay('archive_dir') + '\\' + base + archiveExtension);
         set('plex', pickedDisplay('plex_dir') + '\\' + base + '_n.mp4');
-        set('web', base + '_web.mp4 + ' + base + '_web.jpg');
+        set('web', base + '_web.mp4');
+        set('poster', base + '_web.jpg');
     }
 
     baseInput.addEventListener('input', updatePreview);

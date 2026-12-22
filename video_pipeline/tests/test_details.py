@@ -70,7 +70,8 @@ class DefaultsTests(DetailsTestCase):
         self.assertContains(response, "From the phone&#x27;s location, in the file.")
         self.assertContains(response, r"\\server\share\Archive\PXL_20261219_153012345_Beach_Day.mp4")
         self.assertContains(response, r"\\server\share\Archive\PXL_20261219_153012345_Beach_Day_n.mp4")
-        self.assertContains(response, "PXL_20261219_153012345_Beach_Day_web.mp4 + PXL_20261219_153012345_Beach_Day_web.jpg")
+        self.assertContains(response, '<code data-vp-preview="web">PXL_20261219_153012345_Beach_Day_web.mp4</code>')
+        self.assertContains(response, '<code data-vp-preview="poster">PXL_20261219_153012345_Beach_Day_web.jpg</code>')
         self.assertContains(response, "leoandjen's album and tag lists aren't connected yet")
         # Worked out on the way, for uploads finished before this page existed.
         job.refresh_from_db()

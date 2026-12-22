@@ -169,5 +169,5 @@
 
 {% block extra_js %}
     {{ block.super }}
-    <script src="{% static 'video_pipeline/videos.js' %}"></script>
+    <script src="{% static_versioned 'video_pipeline/videos.js' %}"></script>
 {% endblock %}
